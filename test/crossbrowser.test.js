@@ -236,7 +236,7 @@ for (const otherFirst of [false, true]) {
 // As reported from a real call in Firefox: after a screen share the own video played (it showed in picture-in-picture), but its tile in the page stayed grey.
 // Seen from inside (it plays, and Gecko's own count of painted frames rises) and from outside (a screenshot of it shows colour, not a grey box).
 test('Firefox: the own video is painted through camera, screen share and camera again, also back from picture-in-picture', { skip: !process.env.FIREFOX && 'set FIREFOX=1' }, async () => {
-  const room = 'z' + Date.now(), page = await (await fox.newContext()).newPage(), peer = await (await chrome.newContext()).newPage();
+  const room = 'z' + Date.now(), page = await (await fox.newContext()).newPage(), [peer, third] = [await (await chrome.newContext()).newPage(), await (await chrome.newContext()).newPage()];
   await page.addInitScript(() => { // headless Firefox has no screen to share: a canvas that changes colour
     navigator.mediaDevices.getDisplayMedia = async () => {
       const c = Object.assign(document.createElement('canvas'), { width: 640, height: 360 }), g = c.getContext('2d');
@@ -256,7 +256,7 @@ test('Firefox: the own video is painted through camera, screen share and camera 
     }, 'own video painted: ' + what, 10000).catch(e => assert.fail(`${e.message} ${JSON.stringify(last)}`));
   };
   const pip = async (yes, what) => { // the own tile's button: into picture-in-picture, or back
-    await page.evaluateHandle("allUserStreams[MY_UUID].tile.querySelector('.pipBtn')").then(b => b.click());
+    await page.click('#mediaDiv .videoplaceholder:not([tabindex]) .pipBtn'); // the own tile: only the peers' can be focused
     await waitFor(() => page.evaluate(`!!document.pictureInPictureElement == ${yes}`), what, 10000);
   };
   const on = async (btn, flag, what) => { await page.click(btn); await waitFor(() => page.evaluate(flag), what + ' on'); await shown(what); };
@@ -291,13 +291,18 @@ test('Firefox: the own video is painted through camera, screen share and camera 
     await pip(true, 'own share in picture-in-picture again');
     await peer.click('#addRemoveCameraBtn'); // off: a new layout while it is popped out
     await waitFor(() => page.evaluate("document.querySelectorAll('#mediaDiv video').length == 1"), 'the peer\'s video gone');
+    await third.goto(`${BASE}#roomname=${room}`); // and a third person: the own tile is no longer the small preview
+    await third.click('#joinBtn');
+    await waitFor(() => page.evaluate("!allUserStreams[MY_UUID].tile.matches('.selfPreview')"), 'three tiles');
     assert.ok(await page.evaluate(`document.pictureInPictureElement == ${OWN}`), 'the page still knows it is popped out'); // taken out of the page and put back, it did not: the placeholder stayed and the button popped it out again
-    await pip(false, 'picture-in-picture left after a layout');
-    await shown('screen share, back from picture-in-picture after a layout');
-    await on('#addRemoveCameraBtn', 'camActive', 'camera, after the share was popped out');
+    await pip(false, 'picture-in-picture left after the layouts');
+    await shown('screen share, back from picture-in-picture after the layouts');
+    await pip(true, 'own share popped out before the camera');
+    await on('#addRemoveCameraBtn', 'camActive', 'camera, clicked while the share was popped out');
   } finally {
     await page.context().close();
     await peer.context().close();
+    await third.context().close();
   }
 });
 // After the calls above: these leave the camera on in Safari's one tab, and the first call there turns it on in a running call (#57).

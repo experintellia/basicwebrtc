@@ -584,7 +584,7 @@ function updateUserLayout() {
       userDiv.querySelector(".userName").textContent = name || i.substr(0, 2).toUpperCase();
       let video = userDiv.querySelector("video");
       const old = [...document.querySelectorAll("#mediaDiv video")].find(v => v.srcObject == userStream["videostream"]);
-      if (old) { // the playing element stays in the page, its tile is changed around it. Taken out and put back, Firefox forgets it is in picture-in-picture: the tile stays covered, the button does not bring it back
+      if (old) { // the playing element stays in the page, its tile is changed around it. Taken out and put back, Firefox forgets it is in picture-in-picture: the tile stays covered, and the button's next click asks for it again instead of leaving
         const cont = become(old.parentElement, video.parentElement, old, video);
         userDiv = become(cont.parentElement, userDiv, cont, video.parentElement);
         video = old;
@@ -622,10 +622,10 @@ function updateUserLayout() {
   mediaDiv.style.setProperty("--rows", rows);
   mediaDiv.style.setProperty("--cols", Math.ceil(inGrid / rows));
   for (const t of [...mediaDiv.children]) if (!tiles.includes(t)) t.remove(); // not replaceChildren: a kept tile stays in the page
-  tiles.forEach((t, k) => mediaDiv.children[k] == t || mediaDiv.insertBefore(t, mediaDiv.children[k] || null));
+  tiles.forEach((t, k) => mediaDiv.children[k] == t || mediaDiv.insertBefore(t, mediaDiv.children[k]));
   if (document.pictureInPictureElement?.isConnected === false) document.exitPictureInPicture().catch(() => { }); // its video left the page (other stream, video off): or the pop-up stays, and the next PiP click only closes it
   for (const video of mediaDiv.querySelectorAll("video")) {
-    if (!video.readyState) video.srcObject = video.srcObject; // Safari doesn't reload a stream after the element was moved: start it again in place
+    if (!video.readyState) video.srcObject = video.srcObject; // Safari doesn't reload a stream after the element was moved into the page: start it again in place
     video.play().catch(() => { });
   }
   for (const i in allUserStreams) if (allUserStreams[i].muted) setAudioLevel(i, -1);

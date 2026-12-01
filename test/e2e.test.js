@@ -1850,18 +1850,22 @@ test('a re-layout changes a tile around its playing video, which never leaves th
   });
   const tile = (p, who) => p.evaluate(who => { // what the tile of that person's video says
     const t = [...document.querySelectorAll('#mediaDiv .videoplaceholder')].find(t => t.querySelector('.userName')?.textContent == who);
-    return t && [t.className, t.querySelector('.discName').textContent, t.querySelector('.peerStatus').textContent, t.querySelectorAll('video, .userName, .pipBtn').length];
+    return t && [t.className, t.querySelector('.discName').textContent, t.querySelector('.peerStatus').textContent, t.querySelectorAll('video, .userName, .pipBtn').length, t.style.getPropertyValue('--person') == personColor(who)];
   }, who);
   await b.click('#addRemoveCameraBtn'); // one more video: a layout on both
   await waitFor(() => remoteVideoShown(a), 'bob\'s camera on alice');
   a.once('dialog', d => d.accept('zoe'));
   await a.click('#moreBtn'); await a.click('#changeNameBtn'); // a new name on her own tile and on bob's tile of her
   await waitFor(() => tile(b, 'zoe'), 'new name on bob');
-  assert.deepStrictEqual(await tile(a, 'zoe'), ['videoplaceholder selfPreview', 'zoe', '', 3], 'alice: her own tile, 1:1');
+  assert.deepStrictEqual(await tile(a, 'zoe'), ['videoplaceholder selfPreview', 'zoe', '', 3, true], 'alice: her own tile, 1:1');
   const c = await join(t, 'carol'); // three people: no self preview any more
   await waitFor(async () => (await connectedPeers(a)) === 2 && (await connectedPeers(b)) === 2 && (await connectedPeers(c)) === 2, 'carol connected');
-  for (const p of [a, b]) assert.deepStrictEqual(await tile(p, 'zoe'), ['videoplaceholder', 'zoe', '', 3], 'the kept tile reads like a new one');
-  assert.deepStrictEqual(await tile(c, 'zoe'), await tile(b, 'zoe'), 'and like carol\'s, made just now');
+  for (const p of [a, b]) assert.deepStrictEqual(await tile(p, 'zoe'), ['videoplaceholder', 'zoe', '', 3, true], 'the kept tile reads like a new one');
+  await waitFor(() => tile(c, 'zoe'), 'zoe on carol');
+  assert.deepStrictEqual(await tile(c, 'zoe'), await tile(b, 'zoe'), 'and like carol\'s');
+  a.once('dialog', d => d.accept(''));
+  await a.click('#moreBtn'); await a.click('#changeNameBtn'); // no name any more: a new tile has no colour, the kept one loses it
+  await waitFor(() => b.evaluate(() => [...document.querySelectorAll('#mediaDiv .videoplaceholder')].some(t => t.querySelector('video') && !t.querySelector('.discName').textContent && !t.style.getPropertyValue('--person'))), 'no name, no colour on bob\'s kept tile');
   assert.deepStrictEqual([await a.evaluate(() => __out), await b.evaluate(() => __out)], [0, 0], 'videos taken out of the page');
 });
 
