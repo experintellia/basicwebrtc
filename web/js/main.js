@@ -18,12 +18,11 @@ const roomFromUrl = () => {
   const raw = [location.search, location.hash].flatMap(p => p.slice(1).split("&")).filter(p => p.length > 9 && p.startsWith("roomname=")).pop()?.slice(9);
   try { return raw && decodeURIComponent(raw) } catch { return raw } // a stray "%" (e.g. "100%") stays raw
 };
-const roomname = roomFromUrl() || "r" + Math.random().toString().replace(".", "");
-if (!roomFromUrl()) { // a fresh visit, not an invite: say what this is
-  history.replaceState(null, "", "#roomname=" + roomname); // no hashchange: no reload
-  $("#intro").hidden = false;
-}
-addEventListener("hashchange", () => roomFromUrl() && roomFromUrl() != roomname && location.reload()); // a pasted link to another room changes only the hash
+const newRoom = () => "r" + Math.random().toString().replace(".", "");
+const roomUrl = room => location.origin + location.pathname + "#roomname=" + encodeURIComponent(room);
+let fresh = !roomFromUrl(); // a fresh visit, not an invite: the start page first, see landing()
+const roomname = roomFromUrl() || newRoom();
+addEventListener("hashchange", () => roomFromUrl() != (fresh ? undefined : roomname) && location.reload()); // a pasted link to another room, or Back to the start page, changes only the hash
 // Per tab only: survives reloads and other rooms, never shared with other tabs or later visits.
 const stored = k => { try { return sessionStorage[k] } catch { } }; // throws when storage is blocked
 const store = (k, v) => { try { sessionStorage[k] = v } catch { } };
@@ -183,6 +182,12 @@ function setStatus(UUID, text) { // status line on a tile, e.g. "connecting…";
 var mediaReady = (async function () {
   allUserStreams[MY_UUID] = { username: username };
   updateUserLayout();
+  if (fresh) await landing();
+  // Lobby: own preview, name, mic and camera. Join only after it. Shown while the mic prompt is open: Join waits for the mic.
+  $("#nameInput").value = username == "NA" ? "" : username;
+  showLobby(true);
+  socket.emit("roomInfo", roomname, r => $("#closedLabel").hidden = !r.empty); // first one in: open or closed
+  if (!matchMedia("(pointer: coarse)").matches) $("#nameInput").focus();
   try {
     // Camera on last time: ask for both permissions at once, and keep that mic: stopped and opened again right away, Safari's can stay silent (#118)
     var stream = camOnAtStart && await getDevice("audio", MIC, stored("mic"), { video: true }).catch(() => null) || await getDevice("audio", MIC, stored("mic")); // no camera: still join with the mic
@@ -192,7 +197,6 @@ var mediaReady = (async function () {
     console.log('getUserMedia error! Got this error: ', error);
     return new Promise(() => { }); // never join without a mic
   }
-  stream.getAudioTracks()[0].enabled = !micMuted; // mute may be clicked while the permission prompt is open
   webRTCConfig["stream"] = stream;
   allUserStreams[MY_UUID]["audiostream"] = stream;
   stream.getAudioTracks()[0].onended = checkMic;
@@ -202,16 +206,40 @@ var mediaReady = (async function () {
   if (camOnAtStart) { //enable cam on start if set
     setTimeout(() => camActive || toggleCamera(), 1000) // not if picked in the lobby meanwhile
   }
-  // Lobby: own preview, name, mic and camera. Join only after it.
-  $("#nameInput").value = username == "NA" ? "" : username;
-  showLobby(true);
-  socket.emit("roomInfo", roomname, r => $("#closedLabel").hidden = !r.empty); // first one in: open or closed
-  if (!matchMedia("(pointer: coarse)").matches) $("#nameInput").focus();
+  $("#lobbyMsg").textContent = "Speak to check your mic: the bar moves.";
+  $("#joinBtn").disabled = false;
+  $("#lobby").classList.remove("noMic");
   await new Promise(r => $("#lobby").onsubmit = e => { e.preventDefault(); r(); });
   showLobby(false);
   setName($("#nameInput").value);
   setStatus(MY_UUID, "connecting…"); // own tile shows join progress
 })();
+
+// Start page: what this is, "New call", or an invitation for later. No mic prompt and no room in the URL before "New call".
+function landing() {
+  const room = newRoom(), utc = d => d.toISOString().replace(/[-:]|\.\d+/g, ""), esc = s => s.replace(/[\\;,]/g, "\\$&"); // iCalendar: 20300115T133000Z, "\;"
+  const d = new Date();
+  d.setHours(d.getHours() + 1, 0, 0, 0); // the next full hour, as local time for the input
+  $("#whenInput").value = new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  ($("#topicInput").oninput = $("#whenInput").oninput = () => {
+    const start = new Date($("#whenInput").value), topic = $("#topicInput").value.trim() || "Call", url = roomUrl(room);
+    if (isNaN(start)) return; // date field cleared: keep the last invitation
+    const when = start.toLocaleString([], { weekday: "long", year: "numeric", month: "long", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" });
+    $("#inviteText").value = `${topic}\n${when}\nJoin: ${url}`;
+    // ponytail: always 30 minutes, lines not folded at 75 bytes (calendars take long lines). A duration field if people ask.
+    $("#icsLink").href = "data:text/calendar;charset=utf-8," + encodeURIComponent(["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//basicwebrtc//EN", "BEGIN:VEVENT",
+      `UID:${room}@${location.host}`, `DTSTAMP:${utc(new Date())}`, `DTSTART:${utc(start)}`, `DTEND:${utc(new Date(+start + 30 * 60000))}`,
+      `SUMMARY:${esc(topic)}`, `DESCRIPTION:${esc("Join: " + url)}`, `URL:${url}`, `LOCATION:${esc(url)}`, "END:VEVENT", "END:VCALENDAR", ""].join("\r\n"));
+    $("#copyInviteBtn").innerHTML = icon("copy") + " Copy";
+  })();
+  $("#landing").hidden = false;
+  return new Promise(r => $("#newCallBtn").onclick = () => {
+    $("#landing").hidden = true;
+    fresh = false;
+    history.pushState(null, "", "#roomname=" + roomname); // no hashchange: no reload. Back: the start page again
+    r();
+  });
+}
 
 function showLobby(on) {
   $("#lobby").hidden = !on;
@@ -423,15 +451,15 @@ function setName(name) {
 }
 
 $("#shareBtn").onclick = function () {
-  const url = location.origin + location.pathname + "#roomname=" + encodeURIComponent(roomname);
+  const url = roomUrl(roomname);
   const copy = () => { $("#shareLink").value = url; $("#shareDialog").showModal(); $("#shareLink").select(); };
   if (!navigator.share) return copy();
   navigator.share({ title: "Join my call", url }).catch(e => e.name != "AbortError" && copy()); // AbortError = user cancelled
 }
 
-$("#copyLinkBtn").onclick = function () {
-  if (!navigator.clipboard) return $("#shareLink").select();
-  navigator.clipboard.writeText($("#shareLink").value).then(() => this.innerHTML = icon("check") + " Copied!", () => $("#shareLink").select());
+for (const [btn, field] of [["#copyLinkBtn", "#shareLink"], ["#copyInviteBtn", "#inviteText"]]) $(btn).onclick = function () {
+  if (!navigator.clipboard) return $(field).select();
+  navigator.clipboard.writeText($(field).value).then(() => this.innerHTML = icon("check") + " Copied!", () => $(field).select());
 }
 $("#shareDialog").onclose = () => $("#copyLinkBtn").innerHTML = icon("copy") + " Copy";
 
