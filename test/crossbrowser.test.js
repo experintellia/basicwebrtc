@@ -262,7 +262,7 @@ test('Firefox: the own video is painted through camera, screen share and camera 
     await on('#addRemoveCameraBtn', 'camActive', 'camera after the share was stopped' + where);
   };
   try {
-    console.log('[firefox]', fox.version(), await page.evaluate("JSON.stringify({ pip: document.pictureInPictureEnabled, paintedFrames: typeof HTMLVideoElement.prototype.mozPaintedFrames })"));
+    console.log('[firefox]', fox.version(), await page.evaluate("JSON.stringify({ pip: document.pictureInPictureEnabled, paintedFrames: 'mozPaintedFrames' in HTMLVideoElement.prototype })"));
     await page.goto(`${BASE}#roomname=${room}`);
     await page.click('#joinBtn');
     await sequence(', alone');
