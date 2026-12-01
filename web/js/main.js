@@ -542,6 +542,17 @@ function fromHTML(html) { // made in this page's document, not in a <template>'s
   return d.firstChild;
 }
 
+// `was` becomes what `now` is, around its child `keep`, which stays where it is in the page: where `now` has `spot`
+function become(was, now, keep, spot) {
+  for (const a of [...was.attributes]) was.removeAttribute(a.name);
+  for (const a of now.attributes) was.setAttribute(a.name, a.value);
+  for (const c of [...was.childNodes]) if (c != keep) c.remove();
+  const kids = [...now.childNodes], at = kids.indexOf(spot);
+  keep.before(...kids.slice(0, at));
+  keep.after(...kids.slice(at + 1));
+  return was;
+}
+
 function updateUserLayout() {
   if (document.fullscreenElement) { //Dont do things on fullscreen
     return;
@@ -557,7 +568,6 @@ function updateUserLayout() {
         <div class="discName"></div>
       </div>
     </div>`);
-    userStream.tile = userDiv;
     if (name) userDiv.style.setProperty("--person", personColor(name)); // circle and name tag, like the chat name. Not before the name is known: a UUID would take a color
     if (count == 2 && i == MY_UUID) userDiv.classList.add("selfPreview"); // 1:1 call: the other one fills the screen
     userDiv.querySelector(".userPlaceholder").textContent = [...(name || i)].slice(0, 2).join("").toUpperCase();
@@ -574,8 +584,9 @@ function updateUserLayout() {
       userDiv.querySelector(".userName").textContent = name || i.substr(0, 2).toUpperCase();
       let video = userDiv.querySelector("video");
       const old = [...document.querySelectorAll("#mediaDiv video")].find(v => v.srcObject == userStream["videostream"]);
-      if (old) { // reuse the element: replacing it would close picture-in-picture
-        video.replaceWith(old);
+      if (old) { // the playing element stays in the page, its tile is changed around it. Taken out and put back, Firefox forgets it is in picture-in-picture: the tile stays covered, the button does not bring it back
+        const cont = become(old.parentElement, video.parentElement, old, video);
+        userDiv = become(cont.parentElement, userDiv, cont, video.parentElement);
         video = old;
       }
       video.classList.toggle("mirror", mirror);
@@ -604,13 +615,14 @@ function updateUserLayout() {
       (userDiv.querySelector(".userCont") || userDiv).append(badge);
     }
 
-    tiles.push(userDiv);
+    tiles.push(userStream.tile = userDiv);
   }
 
   const mediaDiv = $("#mediaDiv"), inGrid = count == 2 ? 1 : count, rows = Math.round(Math.sqrt(inGrid)); // main.css sizes the tiles
   mediaDiv.style.setProperty("--rows", rows);
   mediaDiv.style.setProperty("--cols", Math.ceil(inGrid / rows));
-  mediaDiv.replaceChildren(...tiles);
+  for (const t of [...mediaDiv.children]) if (!tiles.includes(t)) t.remove(); // not replaceChildren: a kept tile stays in the page
+  tiles.forEach((t, k) => mediaDiv.children[k] == t || mediaDiv.insertBefore(t, mediaDiv.children[k] || null));
   if (document.pictureInPictureElement?.isConnected === false) document.exitPictureInPicture().catch(() => { }); // its video left the page (other stream, video off): or the pop-up stays, and the next PiP click only closes it
   for (const video of mediaDiv.querySelectorAll("video")) {
     if (!video.readyState) video.srcObject = video.srcObject; // Safari doesn't reload a stream after the element was moved: start it again in place

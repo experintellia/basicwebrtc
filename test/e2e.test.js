@@ -1839,6 +1839,32 @@ test('picture-in-picture closes when its video leaves the page: the own share re
   await pip(b, false);
 });
 
+test('a re-layout changes a tile around its playing video, which never leaves the page (when it does, Firefox loses track of its picture-in-picture)', async t => {
+  const [a, b] = await call(t);
+  await a.click('#addRemoveCameraBtn');
+  await waitFor(() => remoteVideoShown(b), 'alice\'s camera on bob');
+  for (const p of [a, b]) await p.evaluate(() => { // counts how often a video left the page, alone or inside its tile
+    window.__out = 0;
+    new MutationObserver(rs => rs.forEach(r => r.removedNodes.forEach(n => n.nodeType == 1 && (n.matches('video') || n.querySelector('video')) && __out++)))
+      .observe($('#mediaDiv'), { childList: true, subtree: true });
+  });
+  const tile = (p, who) => p.evaluate(who => { // what the tile of that person's video says
+    const t = [...document.querySelectorAll('#mediaDiv .videoplaceholder')].find(t => t.querySelector('.userName')?.textContent == who);
+    return t && [t.className, t.querySelector('.discName').textContent, t.querySelector('.peerStatus').textContent, t.querySelectorAll('video, .userName, .pipBtn').length];
+  }, who);
+  await b.click('#addRemoveCameraBtn'); // one more video: a layout on both
+  await waitFor(() => remoteVideoShown(a), 'bob\'s camera on alice');
+  a.once('dialog', d => d.accept('zoe'));
+  await a.click('#moreBtn'); await a.click('#changeNameBtn'); // a new name on her own tile and on bob's tile of her
+  await waitFor(() => tile(b, 'zoe'), 'new name on bob');
+  assert.deepStrictEqual(await tile(a, 'zoe'), ['videoplaceholder selfPreview', 'zoe', '', 3], 'alice: her own tile, 1:1');
+  const c = await join(t, 'carol'); // three people: no self preview any more
+  await waitFor(async () => (await connectedPeers(a)) === 2 && (await connectedPeers(b)) === 2 && (await connectedPeers(c)) === 2, 'carol connected');
+  for (const p of [a, b]) assert.deepStrictEqual(await tile(p, 'zoe'), ['videoplaceholder', 'zoe', '', 3], 'the kept tile reads like a new one');
+  assert.deepStrictEqual(await tile(c, 'zoe'), await tile(b, 'zoe'), 'and like carol\'s, made just now');
+  assert.deepStrictEqual([await a.evaluate(() => __out), await b.evaluate(() => __out)], [0, 0], 'videos taken out of the page');
+});
+
 test('own camera keeps playing when a peer turns its camera on: the video is not loaded again', async t => {
   const [a, b] = await call(t);
   await a.click('#addRemoveCameraBtn');

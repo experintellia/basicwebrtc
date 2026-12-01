@@ -247,11 +247,11 @@ test('Firefox: the own video is painted through camera, screen share and camera 
   const OWN = "allUserStreams[MY_UUID].tile.querySelector('video')";
   const state = () => page.evaluate(`(async v => { if (!v) return null; const t = v.currentTime, n = v.mozPaintedFrames; await new Promise(r => setTimeout(r, 400));
     return { paused: v.paused, ended: v.ended, ready: v.readyState, w: v.videoWidth, h: v.videoHeight, current: v.srcObject == allUserStreams[MY_UUID].videostream, clock: v.currentTime > t, paints: v.mozPaintedFrames - n, box: v.getBoundingClientRect().toJSON() }; })(${OWN})`);
-  const look = async () => { const s = await state(); return [s, s && s.box.width && await page.evaluateHandle(OWN).then(v => v.screenshot()).then(pngStats, e => ({ error: e.message }))]; }; // replaced meanwhile: next round
   const shown = what => {
     let last;
     return waitFor(async () => {
-      const [s, png] = last = await look();
+      const s = await state(), png = s && s.box.width && await page.evaluateHandle(OWN).then(v => v.screenshot()).then(pngStats, e => ({ error: e.message })); // replaced meanwhile: next round
+      last = [s, png];
       return s && !s.paused && s.current && s.w > 0 && s.clock && !(s.paints <= 0) && png.color > 60; // paints: NaN where Gecko has no counter
     }, 'own video painted: ' + what, 10000).catch(e => assert.fail(`${e.message} ${JSON.stringify(last)}`));
   };
@@ -283,16 +283,15 @@ test('Firefox: the own video is painted through camera, screen share and camera 
     await page.evaluate("window.__track = allUserStreams[MY_UUID].videostream.getVideoTracks()[0]; $('#cameraSelect').dispatchEvent(new Event('change'))"); // the picker swaps the track in place: the element's only track ends
     await waitFor(() => page.evaluate("!$('#cameraSelect').disabled && allUserStreams[MY_UUID].videostream.getVideoTracks()[0] != __track"), 'camera track swapped');
     await shown('camera, after the picker swapped its track');
-    // The report's own steps: the share's tile has the picture-in-picture button
+    // The report's own steps: the share's tile has the picture-in-picture button. While popped out, Firefox covers the tile with a grey placeholder
     await on('#addRemoveScreenBtn', 'screenActive', 'screen share, next to the peer\'s camera');
     await pip(true, 'own share in picture-in-picture');
-    console.log('[firefox pip] the tile while popped out', JSON.stringify(await look()));
     await pip(false, 'picture-in-picture left');
     await shown('screen share, back from picture-in-picture');
     await pip(true, 'own share in picture-in-picture again');
     await peer.click('#addRemoveCameraBtn'); // off: a new layout while it is popped out
     await waitFor(() => page.evaluate("document.querySelectorAll('#mediaDiv video').length == 1"), 'the peer\'s video gone');
-    console.log('[firefox pip] after a layout', await page.evaluate(`JSON.stringify({ pip: !!document.pictureInPictureElement, own: document.pictureInPictureElement == ${OWN} })`), JSON.stringify(await look()));
+    assert.ok(await page.evaluate(`document.pictureInPictureElement == ${OWN}`), 'the page still knows it is popped out'); // taken out of the page and put back, it did not: the placeholder stayed and the button popped it out again
     await pip(false, 'picture-in-picture left after a layout');
     await shown('screen share, back from picture-in-picture after a layout');
     await on('#addRemoveCameraBtn', 'camActive', 'camera, after the share was popped out');
