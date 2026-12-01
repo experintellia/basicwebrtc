@@ -79,12 +79,12 @@ video {
 }
 
 /* primary and secondary buttons, inputs: one shape */
-#joinBtn, #newCallBtn, #chatSendBtn, #copyLinkBtn, .knock button, #copyChatBtn, #nameInput, #chatInputText, #shareLink, #lobby select {
+#joinBtn, #newCallBtn, #chatSendBtn, #copyLinkBtn, #copyInviteBtn, .knock button, #copyChatBtn, #schedule summary, #icsLink, #nameInput, #chatInputText, #shareLink, #schedule input, #inviteText, #lobby select {
   border-radius: var(--radius);
   font-size: 16px; /* below 16px iOS zooms in on focus */
 }
 
-#joinBtn, #newCallBtn, #chatSendBtn, #copyLinkBtn, .knock button {
+#joinBtn, #newCallBtn, #chatSendBtn, #copyLinkBtn, #copyInviteBtn, .knock button {
   border: 1px solid transparent; /* as tall as the secondary buttons */
   background: var(--ink);
   color: var(--bg);
@@ -92,18 +92,18 @@ video {
   cursor: pointer;
 }
 
-#joinBtn:hover, #newCallBtn:hover, #chatSendBtn:hover, #copyLinkBtn:hover, .knock button:hover {
+#joinBtn:hover, #newCallBtn:hover, #chatSendBtn:hover, #copyLinkBtn:hover, #copyInviteBtn:hover, .knock button:hover {
   background: var(--ink-hover);
 }
 
-#copyChatBtn, .knock button + button, #volumeReset {
+#copyChatBtn, .knock button + button, #volumeReset, #schedule summary, #icsLink {
   border: 1px solid var(--hair);
   background: var(--soft);
   color: var(--ink);
   cursor: pointer;
 }
 
-#nameInput, #chatInputText, #shareLink, #lobby select {
+#nameInput, #chatInputText, #shareLink, #schedule input, #inviteText, #lobby select {
   flex: 1;
   min-width: 0;
   border: 1px solid var(--edge);
@@ -112,13 +112,13 @@ video {
   outline: none;
 }
 
-#nameInput:focus, #chatInputText:focus, #shareLink:focus, #lobby select:focus {
+#nameInput:focus, #chatInputText:focus, #shareLink:focus, #schedule input:focus, #inviteText:focus, #lobby select:focus {
   border-color: var(--live);
   box-shadow: 0 0 0 1px var(--live); /* 2px in all */
 }
 
 /* cards and panels */
-#chatDiv, #shareDialog, #moreMenu, #lobby, .knock, #endCard, #endChat {
+#chatDiv, #shareDialog, #moreMenu, #lobby, #landing, .knock, #endCard, #endChat {
   border: 1px solid var(--hair);
   border-radius: 12px;
   background: var(--surface);
@@ -126,14 +126,14 @@ video {
   box-shadow: var(--shadow);
 }
 
-#lobby h2, #endCard h2, #endChat h2, #shareDialog h2 {
+#lobby h2, #landing h2, #endCard h2, #endChat h2, #shareDialog h2 {
   margin: 0;
   font-size: 1.25em;
   font-weight: 700;
   letter-spacing: -.01em;
 }
 
-#lobbyMsg, #intro p, #endCard p, #endChat p, #shareDialog p {
+#lobbyMsg, #intro p, #schedule p, #endCard p, #endChat p, #shareDialog p {
   margin: 0;
   color: var(--dim);
 }
@@ -786,7 +786,7 @@ div#centerDiv {
   display: none;
 }
 
-#lobby, #endCard, #endChat {
+#lobby, #landing, #endCard, #endChat {
   position: fixed;
   inset: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
   margin: auto;
@@ -801,11 +801,11 @@ div#centerDiv {
   gap: 12px;
 }
 
-#lobby > * {
+#lobby > *, #landing > * {
   flex-shrink: 0; /* a short window scrolls the card instead of squashing the preview and the mic check */
 }
 
-#lobby[hidden], #endChat[hidden] {
+#lobby[hidden], #landing[hidden], #endChat[hidden] {
   display: none;
 }
 
@@ -816,8 +816,43 @@ div#centerDiv {
   border-bottom: 1px solid var(--hair);
 }
 
-#intro[hidden] {
+/* start page: an invitation for later, as text to send and as a calendar file */
+#schedule > :not(summary) { /* not a grid: the content of a <details> is not its child box */
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  margin-top: 12px;
+}
+
+#schedule summary, #icsLink {
+  padding: 10px 14px;
+  text-align: center;
+  text-decoration: none;
+  list-style: none; /* a button, not a disclosure triangle */
+}
+
+#schedule summary::-webkit-details-marker {
   display: none;
+}
+
+#schedule input, #inviteText {
+  padding: 10px;
+  font-family: inherit;
+}
+
+#inviteText {
+  resize: none;
+  field-sizing: content; /* as tall as the invitation; rows="4" where unsupported */
+}
+
+#schedule > div {
+  display: flex;
+  gap: 8px;
+}
+
+#schedule div > * {
+  flex: 1;
+  padding: 10px 14px;
 }
 
 #intro ul {
@@ -867,7 +902,7 @@ div#centerDiv {
   gap: 10px;
 }
 
-#lobby label[hidden] {
+#lobby label[hidden], #lobby.noMic label, .noMic meter { /* no device to pick or check while the mic prompt is open */
   display: none;
 }
 
