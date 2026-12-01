@@ -305,8 +305,7 @@ async function exclusive(fn) {
   try { await fn(); } finally { mediaBusy = false; }
 }
 
-$("#addRemoveScreenBtn").onclick = () => exclusive(async function () {
-  if (screenActive) return stopVideo();
+$("#addRemoveScreenBtn").onclick = () => screenActive ? stopVideo() : exclusive(async function () { // off needs no lock: a prompt that is still open must not block it
   try {
     var stream = await navigator.mediaDevices.getDisplayMedia({ video: true });
   } catch (e) {
@@ -354,7 +353,7 @@ $("#cameraSelect").onchange = async function () {
   } catch (error) {
     alert("Could not switch camera!")
     console.log('getUserMedia error! Got this error: ', error);
-    if (allUserStreams[MY_UUID].videostream === stream) stopVideo(); //Turn the dead camera off (not via toggleCamera: its busy guard could skip it; skip if turned off, on again or replaced by a screen share meanwhile)
+    if (allUserStreams[MY_UUID].videostream === stream) stopVideo(); //Turn the dead camera off (skip if turned off, on again or replaced by a screen share meanwhile)
     if (!camActive) selectedCameraId = null; //A camera turned on again meanwhile keeps its pick
     updateDeviceLists();
   } finally {
@@ -363,9 +362,8 @@ $("#cameraSelect").onchange = async function () {
 }
 
 function toggleCamera() {
+  if (camActive) return stopVideo();
   return exclusive(async function () {
-    if (screenActive) stopVideo();
-    if (camActive) return stopVideo();
     try {
       var stream = await getDevice("video", { facingMode: "user" }, selectedCameraId);
     } catch (error) {
@@ -375,6 +373,7 @@ function toggleCamera() {
       console.log('getUserMedia error! Got this error: ', error);
       return;
     }
+    if (screenActive) stopVideo(); // only now: a refused camera keeps the share
     selectedCameraId = stream.getVideoTracks()[0].getSettings().deviceId || selectedCameraId;
     store("camera", selectedCameraId);
     store("camOn", "1");
@@ -548,7 +547,7 @@ function updateUserLayout() {
     return;
   }
   const tiles = [], count = Object.keys(allUserStreams).length;
-  for (var i in allUserStreams) {
+  for (const i in allUserStreams) { // const: the handlers below keep their own peer
     var userStream = allUserStreams[i];
     var name = userStream["username"] && userStream["username"] != "NA" ? userStream["username"] : "";
 
@@ -612,6 +611,7 @@ function updateUserLayout() {
   mediaDiv.style.setProperty("--rows", rows);
   mediaDiv.style.setProperty("--cols", Math.ceil(inGrid / rows));
   mediaDiv.replaceChildren(...tiles);
+  if (document.pictureInPictureElement?.isConnected === false) document.exitPictureInPicture().catch(() => { }); // its video left the page (other stream, video off): or the pop-up stays, and the next PiP click only closes it
   for (const video of mediaDiv.querySelectorAll("video")) {
     if (!video.readyState) video.srcObject = video.srcObject; // Safari doesn't reload a stream after the element was moved: start it again in place
     video.play().catch(() => { });
