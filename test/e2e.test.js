@@ -1817,7 +1817,7 @@ test('1:1 call: a tall own video ends above the bar and stays inside the window 
       setInterval(() => { g.fillStyle = 'hsl(' + Date.now() / 20 % 360 + ' 90% 50%)'; g.fillRect(0, 0, ${w}, ${h}); }, 100);
       return c.captureStream();
     };`, '', { viewport: { width, height } });
-    await a.route('**/css/main.css', async r => { const res = await r.fetch(); await r.fulfill({ response: res, body: (await res.text()).replace(/(\d)svh\b/g, '$1xvh') }); }); // an unknown unit, as Chrome 105-107 see svh: they have container units and :has()
+    await a.route('**/css/main.css', async r => { const res = await r.fetch(); await r.fulfill({ response: res, body: (await res.text()).replace(/(\d)[sdl]vh\b/g, '$1xvh') }); }); // an unknown unit, as Chrome 105-107 see svh, dvh and lvh: they have container units and :has()
     await a.reload();
     await a.click('#joinBtn');
     await join(t, 'bob');
@@ -1885,8 +1885,8 @@ test('picture-in-picture survives a re-layout (#27)', async t => {
   assert.ok(await b.evaluate(() => document.pictureInPictureElement?.isConnected && !document.pictureInPictureElement.paused), 'still in PiP and playing');
 });
 
-test('picture-in-picture closes when its video leaves the page: the own share replaced by the camera, a peer\'s video turned off', async t => {
-  const [a, b] = await call(t);
+test('picture-in-picture closes when its video leaves the page: the own share replaced by the camera, a peer\'s video turned off or the peer gone, also while fullscreen', async t => {
+  const [a, b] = await call(t, null, () => { window.__fs = null; Object.defineProperty(document, 'fullscreenElement', { get: () => window.__fs }); });
   const pip = async (page, yes) => { // into PiP by the tile's button, or wait until it is closed
     if (yes) await page.click('#mediaDiv .pipBtn');
     await waitFor(() => page.evaluate(yes => !!document.pictureInPictureElement == yes, yes), yes ? 'in PiP' : 'PiP closed', 5000);
@@ -1901,6 +1901,15 @@ test('picture-in-picture closes when its video leaves the page: the own share re
   await pip(b, true);
   await a.click('#addRemoveCameraBtn'); // off
   await pip(b, false);
+  for (const gone of [() => a.click('#addRemoveCameraBtn'), () => a.close()]) { // while fullscreen on another video the layout waits: the pop-up must not
+    await a.click('#addRemoveCameraBtn');
+    await waitFor(() => remoteVideoShown(b), 'camera on bob');
+    await pip(b, true);
+    await b.evaluate(() => window.__fs = document.body);
+    await gone();
+    await pip(b, false);
+    await b.evaluate(() => { window.__fs = null; document.dispatchEvent(new Event('fullscreenchange')); });
+  }
 });
 
 test('a re-layout changes a tile around its playing video, which never leaves the page (when it does, Firefox loses track of its picture-in-picture)', async t => {
