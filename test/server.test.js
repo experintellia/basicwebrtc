@@ -300,9 +300,11 @@ test('rejected knocks wait 15s, doubling with each reject, also after a reload',
       assert.deepStrictEqual(await answer, { wait });
       const noKnock = quiet(a.c, 'knock');
       t += (wait - 1) * 1000;
+      for (const x of [a, b]) x.c.io.engine._pingTimeoutTime = t + 20000; // the clients would see this jump as a missed ping
       assert.deepStrictEqual(await ack(b, 'joinRoom', { roomname: 'room-w', name: 'bob', knockId: 'kw' }), { wait: 1 }, 'still cooling down');
       await noKnock;
       t += 1000;
+      a.c.io.engine._pingTimeoutTime = t + 20000;
       b.c.close();
     }
   } finally { Date.now = now; }
@@ -476,7 +478,7 @@ test('a dropped UUID stays its owner\'s for the grace time, counted from its las
 
 test('server pings every 10s and drops a silent socket after 10s more', async () => {
   const { c } = await client('PG1');
-  assert.ok(c.io.engine.pingInterval + c.io.engine.pingTimeout <= 20000);
+  assert.ok(c.io.engine._pingInterval + c.io.engine._pingTimeout <= 20000);
 });
 
 // #29: a room holds 4. A seat is a tab (knockId): a reconnect or reload takes its own seat back.
