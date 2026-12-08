@@ -1694,22 +1694,41 @@ test('layout skipped in fullscreen is redone on exit', async t => {
   assert.strictEqual(await a.locator('#mediaDiv .videoplaceholder').count(), 1, 'bob\'s tile gone');
 });
 
-// iPhone: no element.requestFullscreen, only the video's own native player, which document.fullscreenElement does not show.
+// Safari's video presentation modes, as WebKit has them: webkitDisplayingFullscreen is true in picture-in-picture too. iPhone: no element.requestFullscreen.
+const safariVideo = () => {
+  delete Element.prototype.requestFullscreen;
+  const modes = new WeakMap(), v = HTMLVideoElement.prototype;
+  v.webkitSetPresentationMode = function (m) { modes.set(this, m); this.dispatchEvent(new Event('webkitpresentationmodechanged')); };
+  v.webkitEnterFullscreen = function () { this.webkitSetPresentationMode('fullscreen'); };
+  Object.defineProperty(v, 'webkitPresentationMode', { get() { return modes.get(this) || 'inline'; } });
+  Object.defineProperty(v, 'webkitDisplayingFullscreen', { get() { return this.webkitPresentationMode != 'inline'; } });
+};
+const peerVideo = '#mediaDiv .videoplaceholder:not(.selfPreview) video';
+
 test('iPhone: tapping a video opens its native fullscreen; layout waits until it closes', async t => {
-  const [a, b] = await call(t, null, () => {
-    delete Element.prototype.requestFullscreen;
-    HTMLVideoElement.prototype.webkitEnterFullscreen = function () { window.__fs = this; };
-    Object.defineProperty(HTMLVideoElement.prototype, 'webkitDisplayingFullscreen', { get() { return window.__fs == this; } });
-  });
+  const [a, b] = await call(t, null, safariVideo);
   await a.click('#addRemoveCameraBtn');
   await waitFor(() => remoteVideoShown(b), 'remote video on bob');
-  await b.click('#mediaDiv .videoplaceholder:not(.selfPreview) video');
-  assert.ok(await b.evaluate(() => window.__fs?.isConnected), 'native fullscreen entered');
+  const mode = () => b.evaluate(s => document.querySelector(s).webkitPresentationMode, peerVideo);
+  await b.click(peerVideo);
+  assert.strictEqual(await mode(), 'fullscreen', 'native fullscreen entered');
+  await b.evaluate(s => { const v = document.querySelector(s); v.pause(); v.webkitSetPresentationMode('inline'); }, peerVideo); // iOS pauses it on leaving
+  await waitFor(() => b.evaluate(s => !document.querySelector(s).paused, peerVideo), 'playing again after the player closed');
+  await b.click(peerVideo);
   await a.context().close();
   await waitFor(() => b.evaluate(() => !Object.keys(pcs).length), 'alice removed');
-  assert.ok(await b.evaluate(() => window.__fs.isConnected), 'video left in place while fullscreen');
-  await b.evaluate(() => { const v = window.__fs; window.__fs = null; v.dispatchEvent(new Event('webkitendfullscreen')); });
+  assert.ok(await b.evaluate(s => document.querySelector(s)?.webkitPresentationMode == 'fullscreen', peerVideo), 'video left in place while fullscreen');
+  await b.evaluate(s => document.querySelector(s).webkitSetPresentationMode('inline'), peerVideo);
   assert.strictEqual(await b.locator('#mediaDiv .videoplaceholder').count(), 1, 'alice\'s tile gone');
+});
+
+test('Safari: a video in picture-in-picture does not hold back the layout', async t => {
+  const [a, b] = await call(t, null, safariVideo);
+  await a.click('#addRemoveCameraBtn');
+  await waitFor(() => remoteVideoShown(b), 'remote video on bob');
+  await b.evaluate(s => document.querySelector(s).webkitSetPresentationMode('picture-in-picture'), peerVideo);
+  await join(t, 'carol');
+  await waitFor(async () => await b.locator('#mediaDiv .videoplaceholder').count() == 3, 'carol\'s tile on bob');
 });
 
 test('late signaling from a departed peer creates no connection', async t => {
