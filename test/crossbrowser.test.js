@@ -155,11 +155,10 @@ const safari = {
   leave: () => wd('POST', `/session/${session}/url`, { url: 'about:blank' }), // hang up before the next call
 };
 
-// What is on screen in the middle half of an element (clear of the name tag and buttons), from a WebDriver screenshot: the brightest and the mean channel value, 0 is black.
-// A video can play (clock running, frames decoded) and still be painted black: only a screenshot sees that.
-async function painted(sel) {
-  const el = Object.values(await wd('POST', `/session/${session}/element`, { using: 'css selector', value: sel }))[0];
-  const png = Buffer.from(await wd('GET', `/session/${session}/element/${el}/screenshot`), 'base64');
+// What is on screen in the middle half of an element's screenshot (clear of the name tag and buttons): the brightest and the mean channel value, 0 is black,
+// and how far apart the channels of its most colourful pixel are: a grey box has 0.
+// A video can play (clock running, frames decoded) and still be painted black, or not at all: only a screenshot sees that.
+function pngStats(png) {
   let w, h, bpp, idat = []; // 8-bit RGB or RGBA, not interlaced
   for (let p = 8; p < png.length;) {
     const len = png.readUInt32BE(p), type = png.toString('latin1', p + 4, p + 8), d = png.subarray(p + 8, p + 8 + len);
@@ -172,10 +171,15 @@ async function painted(sel) {
     const a = x >= bpp ? px[y * n + x - bpp] : 0, b = y ? px[(y - 1) * n + x] : 0, c = x >= bpp && y ? px[(y - 1) * n + x - bpp] : 0, pa = Math.abs(b - c), pb = Math.abs(a - c), pc = Math.abs(a + b - 2 * c);
     px[y * n + x] = raw[y * (n + 1) + 1 + x] + [0, a, b, (a + b) >> 1, pa <= pb && pa <= pc ? a : pb <= pc ? b : c][f];
   }
-  let max = 0, sum = 0, count = 0;
-  for (let y = h >> 2; y < h - (h >> 2); y++) for (let x = w >> 2; x < w - (w >> 2); x++) for (let k = 0; k < 3; k++) { const v = px[y * n + x * bpp + k]; max = Math.max(max, v); sum += v; count++; }
-  return { w, h, max, mean: Math.round(sum / count) };
+  let max = 0, sum = 0, count = 0, color = 0;
+  for (let y = h >> 2; y < h - (h >> 2); y++) for (let x = w >> 2; x < w - (w >> 2); x++) {
+    const rgb = px.subarray(y * n + x * bpp, y * n + x * bpp + 3);
+    for (const v of rgb) { max = Math.max(max, v); sum += v; count++; }
+    color = Math.max(color, Math.max(...rgb) - Math.min(...rgb));
+  }
+  return { w, h, max, mean: Math.round(sum / count), color };
 }
+const painted = async sel => pngStats(Buffer.from(await wd('GET', `/session/${session}/element/${Object.values(await wd('POST', `/session/${session}/element`, { using: 'css selector', value: sel }))[0]}/screenshot`), 'base64')); // Safari
 // What a Safari user sees and hears, as reported from real calls: the own camera in the lobby and in the call, the peer's voice, and the peer hears Safari.
 // Every step is checked even after one failed, so a single (expensive) macOS run names all of them.
 async function safariCall(camAtStart) {
@@ -229,6 +233,78 @@ for (const otherFirst of [false, true]) {
   test('Safari calls Chromium' + order, { skip: !process.env.SAFARI && 'set SAFARI=1 (macOS)' },
     () => call(safari, otherFirst));
 }
+// As reported from a real call in Firefox: after a screen share the own video played (it showed in picture-in-picture), but its tile in the page stayed grey.
+// Seen from inside (it plays, and Gecko's own count of painted frames rises) and from outside (a screenshot of it shows colour, not a grey box).
+test('Firefox: the own video is painted through camera, screen share and camera again, also back from picture-in-picture', { skip: !process.env.FIREFOX && 'set FIREFOX=1' }, async () => {
+  const room = 'z' + Date.now(), page = await (await fox.newContext()).newPage(), [peer, third] = [await (await chrome.newContext()).newPage(), await (await chrome.newContext()).newPage()];
+  await page.addInitScript(() => { // headless Firefox has no screen to share: a canvas that changes colour
+    navigator.mediaDevices.getDisplayMedia = async () => {
+      const c = Object.assign(document.createElement('canvas'), { width: 640, height: 360 }), g = c.getContext('2d');
+      setInterval(() => { g.fillStyle = `hsl(${Date.now() / 20 % 360} 90% 50%)`; g.fillRect(0, 0, 640, 360); }, 100);
+      return c.captureStream();
+    };
+  });
+  const OWN = "allUserStreams[MY_UUID].tile.querySelector('video')";
+  const state = () => page.evaluate(`(async v => { if (!v) return null; const t = v.currentTime, n = v.mozPaintedFrames; await new Promise(r => setTimeout(r, 400));
+    return { paused: v.paused, ended: v.ended, ready: v.readyState, w: v.videoWidth, h: v.videoHeight, current: v.srcObject == allUserStreams[MY_UUID].videostream, clock: v.currentTime > t, paints: v.mozPaintedFrames - n, box: v.getBoundingClientRect().toJSON() }; })(${OWN})`);
+  const shown = what => {
+    let last;
+    return waitFor(async () => {
+      const s = await state(), png = s && s.box.width && await page.evaluateHandle(OWN).then(v => v.screenshot()).then(pngStats, e => ({ error: e.message })); // replaced meanwhile: next round
+      last = [s, png];
+      return s && !s.paused && s.current && s.w > 0 && s.clock && !(s.paints <= 0) && png.color > 60; // paints: NaN where Gecko has no counter
+    }, 'own video painted: ' + what, 10000).catch(e => assert.fail(`${e.message} ${JSON.stringify(last)}`));
+  };
+  const pip = async (yes, what) => { // the own tile's button: into picture-in-picture, or back
+    await page.click('#mediaDiv .videoplaceholder:not([tabindex]) .pipBtn'); // the own tile: only the peers' can be focused
+    await waitFor(() => page.evaluate(`!!document.pictureInPictureElement == ${yes}`), what, 10000);
+  };
+  const on = async (btn, flag, what) => { await page.click(btn); await waitFor(() => page.evaluate(flag), what + ' on'); await shown(what); };
+  const sequence = async where => {
+    await on('#addRemoveCameraBtn', 'camActive', 'camera' + where);
+    await on('#addRemoveScreenBtn', 'screenActive', 'screen share' + where);
+    await on('#addRemoveCameraBtn', 'camActive', 'camera, clicked during the share' + where);
+    await on('#addRemoveScreenBtn', 'screenActive', 'second screen share' + where);
+    await page.click('#addRemoveScreenBtn'); // the share stopped first
+    await on('#addRemoveCameraBtn', 'camActive', 'camera after the share was stopped' + where);
+  };
+  try {
+    await page.goto(`${BASE}#roomname=${room}`);
+    await page.click('#joinBtn');
+    await sequence(', alone');
+    await page.click('#addRemoveCameraBtn'); // off
+    await peer.goto(`${BASE}#roomname=${room}`);
+    await peer.click('#joinBtn');
+    await waitFor(() => page.evaluate(CONNECTED), 'firefox connected');
+    await sequence(', in a call');
+    await peer.click('#addRemoveCameraBtn'); // a new layout around it
+    await waitFor(() => page.evaluate(VIDEOS_PLAYING), 'both videos');
+    await shown('camera, in a new layout');
+    await page.evaluate("window.__track = allUserStreams[MY_UUID].videostream.getVideoTracks()[0]; $('#cameraSelect').dispatchEvent(new Event('change'))"); // the picker swaps the track in place: the element's only track ends
+    await waitFor(() => page.evaluate("!$('#cameraSelect').disabled && allUserStreams[MY_UUID].videostream.getVideoTracks()[0] != __track"), 'camera track swapped');
+    await shown('camera, after the picker swapped its track');
+    // The report's own steps: the share's tile has the picture-in-picture button. While popped out, Firefox covers the tile with a grey placeholder
+    await on('#addRemoveScreenBtn', 'screenActive', 'screen share, next to the peer\'s camera');
+    await pip(true, 'own share in picture-in-picture');
+    await pip(false, 'picture-in-picture left');
+    await shown('screen share, back from picture-in-picture');
+    await pip(true, 'own share in picture-in-picture again');
+    await peer.click('#addRemoveCameraBtn'); // off: a new layout while it is popped out
+    await waitFor(() => page.evaluate("document.querySelectorAll('#mediaDiv video').length == 1"), 'the peer\'s video gone');
+    await third.goto(`${BASE}#roomname=${room}`); // and a third person: the own tile is no longer the small preview
+    await third.click('#joinBtn');
+    await waitFor(() => page.evaluate("!allUserStreams[MY_UUID].tile.matches('.selfPreview')"), 'three tiles');
+    assert.ok(await page.evaluate(`document.pictureInPictureElement == ${OWN}`), 'the page still knows it is popped out'); // taken out of the page and put back, it did not: the placeholder stayed and the button popped it out again
+    await pip(false, 'picture-in-picture left after the layouts');
+    await shown('screen share, back from picture-in-picture after the layouts');
+    await pip(true, 'own share popped out before the camera');
+    await on('#addRemoveCameraBtn', 'camActive', 'camera, clicked while the share was popped out');
+  } finally {
+    await page.context().close();
+    await peer.context().close();
+    await third.context().close();
+  }
+});
 // After the calls above: these leave the camera on in Safari's one tab, and the first call there turns it on in a running call (#57).
 for (const camAtStart of [false, true]) test('Safari: own camera and sound, camera ' + (camAtStart ? 'on from the last call' : 'picked in the lobby'),
   { skip: !process.env.SAFARI && 'set SAFARI=1 (macOS)' }, () => safariCall(camAtStart));

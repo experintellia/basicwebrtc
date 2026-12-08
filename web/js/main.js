@@ -199,9 +199,7 @@ var mediaReady = (async function () {
   startMicMeter();
   updateDeviceLists(); //Labels are only available after permission is granted
   updateUserLayout();
-  if (camOnAtStart) { //enable cam on start if set
-    setTimeout(() => camActive || toggleCamera(), 1000) // not if picked in the lobby meanwhile
-  }
+  setTimeout(() => camActive || stored("camOn") && toggleCamera(), 1000) // camera on as last time; not if picked in the lobby meanwhile, also not if turned off again or refused there
   // Lobby: own preview, name, mic and camera. Join only after it.
   $("#nameInput").value = username == "NA" ? "" : username;
   showLobby(true);
@@ -305,8 +303,7 @@ async function exclusive(fn) {
   try { await fn(); } finally { mediaBusy = false; }
 }
 
-$("#addRemoveScreenBtn").onclick = () => exclusive(async function () {
-  if (screenActive) return stopVideo();
+$("#addRemoveScreenBtn").onclick = () => screenActive ? stopVideo() : exclusive(async function () { // off needs no lock: a prompt that is still open must not block it
   try {
     var stream = await navigator.mediaDevices.getDisplayMedia({ video: true });
   } catch (e) {
@@ -314,7 +311,8 @@ $("#addRemoveScreenBtn").onclick = () => exclusive(async function () {
     if (e.name != "NotAllowedError") alert("Could not get your Screen!"); // NotAllowedError = picker cancelled
     return;
   }
-  if (camActive) stopVideo(); // only now: a cancelled picker keeps the camera
+  if (!$("#cancelCallBtn").onclick) return stream.getTracks().forEach(t => t.stop()); // hung up while the picker was open
+  if (camActive) stopVideo(true); // only now: a cancelled picker keeps the camera
   screenActive = true;
   startVideo(stream, $("#addRemoveScreenBtn"));
   applyScreenMode();
@@ -344,28 +342,25 @@ $("#cameraSelect").onchange = async function () {
   oldTrack.stop(); //Stop first, many phones can't open two cameras at once
   try {
     var newTrack = (await navigator.mediaDevices.getUserMedia({ video: { deviceId: { exact: selectedCameraId } } })).getVideoTracks()[0];
-    if (allUserStreams[MY_UUID].videostream !== stream) return newTrack.stop(); //camera turned off (and on again) or replaced by a screen share meanwhile
+    if (allUserStreams[MY_UUID].videostream !== stream || !$("#cancelCallBtn").onclick) return newTrack.stop(); //camera turned off (and on again) or replaced by a screen share meanwhile, or hung up
     newTrack.onended = oldTrack.onended;
     store("camera", selectedCameraId);
     for (var i in pcs) pcs[i].setVideo(newTrack);
     stream.removeTrack(oldTrack);
     stream.addTrack(newTrack);
     updateUserLayout();
+    this.disabled = false; // here, not in a finally: a switch left behind (camera off meanwhile: stopVideo gave the picker back) must not end a newer one
   } catch (error) {
-    alert("Could not switch camera!")
     console.log('getUserMedia error! Got this error: ', error);
-    if (allUserStreams[MY_UUID].videostream === stream) stopVideo(); //Turn the dead camera off (not via toggleCamera: its busy guard could skip it; skip if turned off, on again or replaced by a screen share meanwhile)
+    if (allUserStreams[MY_UUID].videostream === stream) stopVideo(), alert("Could not switch camera!"); //Turn the dead camera off (skip, and say nothing, if turned off, on again or replaced by a screen share meanwhile)
     if (!camActive) selectedCameraId = null; //A camera turned on again meanwhile keeps its pick
     updateDeviceLists();
-  } finally {
-    this.disabled = false;
   }
 }
 
 function toggleCamera() {
+  if (camActive) return stopVideo();
   return exclusive(async function () {
-    if (screenActive) stopVideo();
-    if (camActive) return stopVideo();
     try {
       var stream = await getDevice("video", { facingMode: "user" }, selectedCameraId);
     } catch (error) {
@@ -375,6 +370,8 @@ function toggleCamera() {
       console.log('getUserMedia error! Got this error: ', error);
       return;
     }
+    if (!$("#cancelCallBtn").onclick) return stream.getTracks().forEach(t => t.stop()); // hung up while the prompt was open
+    if (screenActive) stopVideo(true); // only now: a refused camera keeps the share
     selectedCameraId = stream.getVideoTracks()[0].getSettings().deviceId || selectedCameraId;
     store("camera", selectedCameraId);
     store("camOn", "1");
@@ -394,15 +391,16 @@ function startVideo(stream, btn) {
   updateUserLayout();
 }
 
-function stopVideo() { // camera and screen share use the same slot
+function stopVideo(switching) { // camera and screen share use the same slot
   const stream = allUserStreams[MY_UUID]["videostream"];
   for (var i in pcs) pcs[i].setVideo(null), pcs[i].setDegradation(null); // the slot outlives the share: the camera gets the default again
-  sendToPeers({ video: false });
+  if (!switching) sendToPeers({ video: false }); // the other source follows at once: the peers keep their video element and its last picture until the new one comes, no grey box
   stream.getTracks().forEach(track => track.stop());
   delete allUserStreams[MY_UUID]["videostream"];
   for (const b of [$("#addRemoveCameraBtn"), $("#addRemoveScreenBtn")]) b.setAttribute("aria-pressed", false);
   camActive = screenActive = false;
   $("#selectScreenModeBtn").style.display = "none";
+  $("#cameraSelect").disabled = false; // a switch whose prompt was never answered
   store("camOn", ""); // also when unplugged or replaced by a screen share
   showPreview();
   updateDeviceLists(); // lobby camera: "Off"
@@ -543,12 +541,25 @@ function fromHTML(html) { // made in this page's document, not in a <template>'s
   return d.firstChild;
 }
 
+// `was` becomes what `now` is, around its child `keep`, which stays where it is in the page: where `now` has `spot`
+function become(was, now, keep, spot) {
+  for (const a of [...was.attributes]) was.removeAttribute(a.name);
+  for (const a of now.attributes) was.setAttribute(a.name, a.value);
+  for (const c of [...was.childNodes]) if (c != keep) c.remove();
+  const kids = [...now.childNodes], at = kids.indexOf(spot);
+  keep.before(...kids.slice(0, at));
+  keep.after(...kids.slice(at + 1));
+  return was;
+}
+
 function updateUserLayout() {
+  const pip = document.pictureInPictureElement; // its stream is gone (other stream, video off, peer left): close it, or the pop-up stays and the next PiP click only closes it. Also while fullscreen, where the tiles stay as they are
+  if (pip && !Object.values(allUserStreams).some(u => u.videostream == pip.srcObject)) document.exitPictureInPicture().catch(() => { });
   if (document.fullscreenElement) { //Dont do things on fullscreen
     return;
   }
   const tiles = [], count = Object.keys(allUserStreams).length;
-  for (var i in allUserStreams) {
+  for (const i in allUserStreams) { // const: the handlers below keep their own peer
     var userStream = allUserStreams[i];
     var name = userStream["username"] && userStream["username"] != "NA" ? userStream["username"] : "";
 
@@ -558,7 +569,6 @@ function updateUserLayout() {
         <div class="discName"></div>
       </div>
     </div>`);
-    userStream.tile = userDiv;
     if (name) userDiv.style.setProperty("--person", personColor(name)); // circle and name tag, like the chat name. Not before the name is known: a UUID would take a color
     if (count == 2 && i == MY_UUID) userDiv.classList.add("selfPreview"); // 1:1 call: the other one fills the screen
     userDiv.querySelector(".userPlaceholder").textContent = [...(name || i)].slice(0, 2).join("").toUpperCase();
@@ -575,8 +585,9 @@ function updateUserLayout() {
       userDiv.querySelector(".userName").textContent = name || i.substr(0, 2).toUpperCase();
       let video = userDiv.querySelector("video");
       const old = [...document.querySelectorAll("#mediaDiv video")].find(v => v.srcObject == userStream["videostream"]);
-      if (old) { // reuse the element: replacing it would close picture-in-picture
-        video.replaceWith(old);
+      if (old) { // the playing element stays in the page, its tile is changed around it. Taken out and put back, Firefox forgets it is in picture-in-picture: the tile stays covered, and the button's next click asks for it again instead of leaving
+        const cont = become(old.parentElement, video.parentElement, old, video);
+        userDiv = become(cont.parentElement, userDiv, cont, video.parentElement);
         video = old;
       }
       video.classList.toggle("mirror", mirror);
@@ -605,15 +616,16 @@ function updateUserLayout() {
       (userDiv.querySelector(".userCont") || userDiv).append(badge);
     }
 
-    tiles.push(userDiv);
+    tiles.push(userStream.tile = userDiv);
   }
 
   const mediaDiv = $("#mediaDiv"), inGrid = count == 2 ? 1 : count, rows = Math.round(Math.sqrt(inGrid)); // main.css sizes the tiles
   mediaDiv.style.setProperty("--rows", rows);
   mediaDiv.style.setProperty("--cols", Math.ceil(inGrid / rows));
-  mediaDiv.replaceChildren(...tiles);
+  for (const t of [...mediaDiv.children]) if (!tiles.includes(t)) t.remove(); // not replaceChildren: a kept tile stays in the page
+  tiles.forEach((t, k) => mediaDiv.children[k] == t || mediaDiv.insertBefore(t, mediaDiv.children[k]));
   for (const video of mediaDiv.querySelectorAll("video")) {
-    if (!video.readyState) video.srcObject = video.srcObject; // Safari doesn't reload a stream after the element was moved: start it again in place
+    if (!video.readyState) video.srcObject = video.srcObject; // Safari doesn't reload a stream after the element was moved into the page: start it again in place
     video.play().catch(() => { });
   }
   for (const i in allUserStreams) if (allUserStreams[i].muted) setAudioLevel(i, -1);
