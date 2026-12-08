@@ -71,6 +71,24 @@ location /basicwebrtc/ {
 }
 ```
 
+Or Caddy, which gets the certificate and proxies WebSockets on its own:
+
+```caddy
+call.example.com {
+	reverse_proxy 127.0.0.1:3001
+}
+```
+
+Under a subpath instead, like the nginx example (`handle_path` strips the prefix):
+
+```caddy
+example.com {
+	handle_path /basicwebrtc/* {
+		reverse_proxy 127.0.0.1:3001
+	}
+}
+```
+
 ### 3. TURN server
 
 Calls go peer to peer whenever they can. But two phones on mobile data (carrier-grade NAT), a symmetric NAT or a network that blocks UDP can only connect through a TURN relay. Without one such calls never connect, and the tile says "no relay configured: some networks can't connect".
