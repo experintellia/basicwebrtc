@@ -24,7 +24,7 @@ This is a fork of [cracker0dks/basicwebrtc](https://github.com/cracker0dks/basic
 * **Survives bad networks**: switching wifi ↔ mobile data, short outages and dropped peers recover on their own (ICE restarts, fresh TURN credentials, rejoin within 15 s keeps your seat)
 * **TURN done right**: short-lived credentials signed by the server, TCP and TLS on port 443 for networks that block UDP, and the TURN secret kept out of git
 * **New UI**: lobby, closed rooms with knocking, chat, per-person volume, dark mode, accessibility
-* **Tested**: an end-to-end suite drives real headless browsers (Chromium, Firefox, Safari in CI), including dropping UDP mid-call
+* **Tested**: an end-to-end suite drives real browsers: the full suite in headless Chromium, including dropping UDP mid-call, plus Chromium↔Firefox and Chromium↔Safari calls in CI
 * **Smaller and safer**: one runtime dependency (socket.io), plain DOM, no build step; the server only serves `web/` and limits rooms to 4 seats
 
 ## Self-hosting
@@ -41,9 +41,10 @@ node server.js
 
 Open http://localhost:3001. Other devices need **https**: browsers only allow mic and camera on https or localhost.
 
-Or with Docker:
+Or with Docker (create `iceservers.json` first, see step 3; until then a copy of the example works):
 
 ```bash
+cp -n iceservers.example.json iceservers.json
 docker build -t basicwebrtc .
 docker run -d --restart=always -p 3001:3001 -v "$PWD/iceservers.json:/opt/app/iceservers.json:ro" basicwebrtc
 ```
