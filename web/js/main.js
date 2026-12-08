@@ -199,9 +199,7 @@ var mediaReady = (async function () {
   startMicMeter();
   updateDeviceLists(); //Labels are only available after permission is granted
   updateUserLayout();
-  if (camOnAtStart) { //enable cam on start if set
-    setTimeout(() => camActive || stored("camOn") && toggleCamera(), 1000) // not if picked in the lobby meanwhile, also not if turned off again or refused there
-  }
+  setTimeout(() => camActive || stored("camOn") && toggleCamera(), 1000) // camera on as last time; not if picked in the lobby meanwhile, also not if turned off again or refused there
   // Lobby: own preview, name, mic and camera. Join only after it.
   $("#nameInput").value = username == "NA" ? "" : username;
   showLobby(true);
@@ -351,14 +349,12 @@ $("#cameraSelect").onchange = async function () {
     stream.removeTrack(oldTrack);
     stream.addTrack(newTrack);
     updateUserLayout();
+    this.disabled = false; // here, not in a finally: a switch left behind (camera off meanwhile: stopVideo gave the picker back) must not end a newer one
   } catch (error) {
-    alert("Could not switch camera!")
     console.log('getUserMedia error! Got this error: ', error);
-    if (allUserStreams[MY_UUID].videostream === stream) stopVideo(); //Turn the dead camera off (skip if turned off, on again or replaced by a screen share meanwhile)
+    if (allUserStreams[MY_UUID].videostream === stream) stopVideo(), alert("Could not switch camera!"); //Turn the dead camera off (skip, and say nothing, if turned off, on again or replaced by a screen share meanwhile)
     if (!camActive) selectedCameraId = null; //A camera turned on again meanwhile keeps its pick
     updateDeviceLists();
-  } finally {
-    if (allUserStreams[MY_UUID].videostream === stream) this.disabled = false; // a switch left behind (camera off meanwhile: stopVideo gave the picker back) must not end a newer one
   }
 }
 
