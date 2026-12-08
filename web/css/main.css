@@ -191,6 +191,7 @@ video {
 .videoplaceholder.selfPreview:has(> .userCont) { /* own video: the card is as tall as the video, so it sits right above the bar */
   height: auto;
   container-type: normal;
+  --room: calc(100svh - var(--selfPreviewBottomOffset) - env(safe-area-inset-bottom) - env(safe-area-inset-top)); /* from the bar up to the window's top: a tall frame ends there. Without it 100cqh is the whole window here, no container */
 }
 
 .selfPreview > .userCont {
@@ -215,12 +216,12 @@ video {
 @supports (width: 1cqmin) { /* after the rules above, so it overrides them */
   .userCont { /* the video frame, in the middle of the tile like a circle, as big as the tile allows: --ar from updateUserLayout */
     margin: auto;
-    width: min(100%, 100cqh * var(--ar));
+    width: min(100%, var(--room, 100cqh) * var(--ar));
     height: fit-content;
   }
 
   .userCont video {
-    max-height: 100cqh;
+    max-height: var(--room, 100cqh);
   }
 }
 

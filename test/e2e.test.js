@@ -1567,6 +1567,11 @@ const slowMedia = () => { // records every stream handed out and how many are st
   const slow = f => async c => { __pending++; const s = await f(c); if (c.video) await new Promise(r => setTimeout(r, 500)); __streams.push(s); __pending--; return s; };
   md.getUserMedia = slow(gum); md.getDisplayMedia = slow(gdm);
 };
+const heldMedia = () => { // records every stream handed out; a camera or screen request made while __hold is set waits for __go()
+  const md = navigator.mediaDevices;
+  window.__streams = [];
+  for (const f of ['getUserMedia', 'getDisplayMedia']) { const get = md[f].bind(md); md[f] = async c => { if (c.video) await window.__hold; const s = await get(c); __streams.push(new MediaStream(s.getTracks())); return s; }; } // a copy: the page adds tracks to its streams
+};
 // Every camera/mic/screen request made so far is answered and handled.
 const mediaSettled = page => waitFor(() => page.evaluate(() => !__pending && !mediaBusy), 'media requests done');
 
@@ -1640,11 +1645,7 @@ test('a refused camera keeps the screen share', async t => {
 });
 
 test('a picker or prompt that is still open does not block turning off: the camera, the screen share', async t => {
-  const a = await join(t, 'alice', () => { // records every stream handed out; a camera or screen request made while __hold is set waits for __go()
-    const md = navigator.mediaDevices;
-    window.__streams = [];
-    for (const f of ['getUserMedia', 'getDisplayMedia']) { const get = md[f].bind(md); md[f] = async c => { if (c.video) await window.__hold; const s = await get(c); __streams.push(s); return s; }; }
-  });
+  const a = await join(t, 'alice', heldMedia);
   const hold = () => a.evaluate(() => { window.__hold = new Promise(ok => window.__go = ok); });
   const video = () => a.evaluate(() => [camActive, screenActive, !!allUserStreams[MY_UUID].videostream]);
   await a.click('#addRemoveCameraBtn');
@@ -1663,6 +1664,48 @@ test('a picker or prompt that is still open does not block turning off: the came
   await a.evaluate(() => __go());
   await waitFor(() => a.evaluate(() => camActive), 'prompt answered: camera on');
   assert.strictEqual(await liveVideoLeft(a), 1, 'one live video track, the camera');
+});
+
+test('a camera or screen prompt answered after hanging up starts nothing: no live track, the camera is not saved as on', async t => {
+  for (const how of ['#addRemoveCameraBtn', '#addRemoveScreenBtn', '#cameraSelect']) { // the picker: a switch of the camera that is on
+    state(t).room = 'r' + Date.now() + how;
+    const a = await join(t, 'alice', heldMedia);
+    await a.route('**/endcall.html', () => { }); // the page stays to be looked at
+    if (how == '#cameraSelect') {
+      await a.click('#addRemoveCameraBtn');
+      await waitFor(() => a.evaluate(() => camActive && $('#cameraSelect').options.length > 1), 'camera on, picker filled');
+    }
+    const [camOn, handed] = await a.evaluate(() => { window.__hold = new Promise(ok => window.__go = ok); return [sessionStorage.camOn || '', __streams.length]; });
+    if (how == '#cameraSelect') await a.evaluate(() => pick('#cameraSelect', [...$('#cameraSelect').options].find(o => o.value != selectedCameraId).value));
+    else await a.click(how); // the prompt opens
+    await a.click('#cancelCallBtn');
+    await a.evaluate(() => __go());
+    await waitFor(() => a.evaluate(n => __streams.length > n, handed), 'prompt answered');
+    assert.deepStrictEqual(await a.evaluate(() => [__streams.flatMap(s => s.getVideoTracks()).filter(t => t.readyState == 'live').length, sessionStorage.camOn || '']), [0, camOn], how);
+  }
+});
+
+test('a camera switch whose prompt is never answered: camera off and on gives the picker back, the late answer does not end a newer switch', async t => {
+  const a = await join(t, 'alice', heldMedia);
+  await a.click('#addRemoveCameraBtn');
+  await waitFor(() => a.evaluate(() => camActive && $('#cameraSelect').options.length > 1), 'camera on, picker filled');
+  const heldSwitch = () => a.evaluate(() => { // to the other camera; only this request waits, for the __go returned under that name
+    window.__hold = new Promise(ok => window['__go' + __streams.length] = ok);
+    pick('#cameraSelect', [...$('#cameraSelect').options].find(o => o.value != selectedCameraId).value);
+    __hold = null;
+    return '__go' + __streams.length;
+  });
+  const first = await heldSwitch();
+  await a.click('#addRemoveCameraBtn'); await a.click('#addRemoveCameraBtn'); // off and on again
+  await waitFor(() => a.evaluate(() => camActive), 'camera on again');
+  assert.ok(await a.evaluate(() => !$('#cameraSelect').disabled), 'the picker works again');
+  const second = await heldSwitch(), handed = await a.evaluate(() => __streams.length);
+  await a.evaluate(go => window[go](), first); // the first prompt is answered only now
+  await waitFor(() => a.evaluate(n => __streams.length > n, handed), 'first prompt answered');
+  assert.ok(await a.evaluate(() => $('#cameraSelect').disabled), 'the newer switch still holds the picker');
+  await a.evaluate(go => window[go](), second);
+  await waitFor(() => a.evaluate(() => !$('#cameraSelect').disabled), 'switch done');
+  assert.strictEqual(await liveVideoLeft(a), 1, 'one live camera');
 });
 
 test('unplugged camera turns the camera off', async t => {
@@ -1769,6 +1812,26 @@ test('tiles: rows fill the window, a video fits its tile, also right after a res
   assert.deepStrictEqual(await boxes(), ['0,0,640,149', '640,0,640,149', '861,0,199,149', '320,149,640,149'], 'no re-layout needed');
 });
 
+test('1:1 call: a tall own video ends above the bar and stays inside the window (a narrow shared window, a portrait camera in a short window)', async t => {
+  for (const [width, height, w, h] of [[1440, 900, 400, 1600], [1920, 600, 480, 640]]) {
+    state(t).room = `r${Date.now()}x${width}`;
+    const a = await join(t, 'alice', `navigator.mediaDevices.getDisplayMedia = async () => { // a "screen" of that shape
+      const c = Object.assign(document.createElement('canvas'), { width: ${w}, height: ${h} }), g = c.getContext('2d');
+      setInterval(() => { g.fillStyle = 'hsl(' + Date.now() / 20 % 360 + ' 90% 50%)'; g.fillRect(0, 0, ${w}, ${h}); }, 100);
+      return c.captureStream();
+    };`, '', { viewport: { width, height } });
+    await join(t, 'bob');
+    await waitFor(async () => (await connectedPeers(a)) === 1, 'call up');
+    await a.click('#addRemoveScreenBtn');
+    const [top, shape] = await waitFor(() => a.evaluate(() => { // once the frame's shape is known
+      const v = document.querySelector('.selfPreview video'), r = v?.getBoundingClientRect();
+      return v?.parentElement.style.getPropertyValue('--ar') && [r.top, Math.round(r.width / r.height * 100) / 100];
+    }), 'own share shown');
+    assert.ok(top >= 0, `${width}x${height}: the own video starts at ${top}, above the window`);
+    assert.strictEqual(shape, w / h, 'the whole frame');
+  }
+});
+
 test('without container units (Safari < 16) a video and its labels stay inside its tile (#102)', async t => {
   const a = await open(t, 'alice', null, '', { viewport: { width: 1280, height: 720 } });
   await a.route('**/css/main.css', async r => { const res = await r.fetch(); await r.fulfill({ response: res, body: (await res.text()).replace(/(\d)cq(min|h|w)\b/g, '$1xq$2') }); }); // an unknown unit, as old Safari sees cq*
@@ -1867,6 +1930,18 @@ test('a re-layout changes a tile around its playing video, which never leaves th
   await a.click('#moreBtn'); await a.click('#changeNameBtn'); // no name any more: a new tile has no colour, the kept one loses it
   await waitFor(() => b.evaluate(() => [...document.querySelectorAll('#mediaDiv .videoplaceholder')].some(t => t.querySelector('video') && !t.querySelector('.discName').textContent && !t.style.getPropertyValue('--person'))), 'no name, no colour on bob\'s kept tile');
   assert.deepStrictEqual([await a.evaluate(() => __out), await b.evaluate(() => __out)], [0, 0], 'videos taken out of the page');
+});
+
+test('a peer switching between camera and screen share keeps its video on our side: the last picture stays until the new one comes, no grey box', async t => {
+  const [a, b] = await call(t);
+  await a.click('#addRemoveCameraBtn');
+  await waitFor(() => remoteVideoShown(b), 'camera on bob');
+  await b.evaluate(() => { window.__el = document.querySelector('#mediaDiv video'); window.__w = __el.videoWidth; });
+  const sameElement = shape => waitFor(() => b.evaluate(shape => (v => v?.videoWidth > 0 && (v.videoWidth == __w) == shape && [v == __el])(document.querySelector('#mediaDiv video')), shape), 'new picture on bob');
+  await a.click('#addRemoveScreenBtn');
+  assert.deepStrictEqual(await sameElement(false), [true], 'camera -> share'); // the share has another shape than the camera
+  await a.click('#addRemoveCameraBtn');
+  assert.deepStrictEqual(await sameElement(true), [true], 'share -> camera');
 });
 
 test('own camera keeps playing when a peer turns its camera on: the video is not loaded again', async t => {
@@ -2035,6 +2110,16 @@ test('lobby: a camera picked right away is not switched off by the saved camera 
   await a.selectOption('#lobbyCamera', await a.evaluate(() => [...$('#lobbyCamera').options].at(-1).value)); // within camOnAtStart's first second
   await pastCamOnAtStart(a);
   assert.ok(await a.evaluate(() => camActive), 'camera still on');
+});
+
+test('lobby: a camera picked and turned off again right away is not turned on by the saved camera state', async t => {
+  const a = await open(t, null, () => sessionStorage.camOn ||= '1'); // camera was on last time in this tab
+  await waitFor(() => a.locator('#lobby').isVisible(), 'lobby');
+  await a.selectOption('#lobbyCamera', await a.evaluate(() => [...$('#lobbyCamera').options].at(-1).value)); // within camOnAtStart's first second
+  await waitFor(() => a.evaluate(() => camActive), 'camera on');
+  await a.selectOption('#lobbyCamera', 'off');
+  await pastCamOnAtStart(a);
+  assert.ok(await a.evaluate(() => !camActive), 'camera still off');
 });
 
 test('a camera that ended is not turned on again after a reload', async t => {

@@ -200,7 +200,7 @@ var mediaReady = (async function () {
   updateDeviceLists(); //Labels are only available after permission is granted
   updateUserLayout();
   if (camOnAtStart) { //enable cam on start if set
-    setTimeout(() => camActive || toggleCamera(), 1000) // not if picked in the lobby meanwhile
+    setTimeout(() => camActive || stored("camOn") && toggleCamera(), 1000) // not if picked in the lobby meanwhile, also not if turned off again or refused there
   }
   // Lobby: own preview, name, mic and camera. Join only after it.
   $("#nameInput").value = username == "NA" ? "" : username;
@@ -313,7 +313,8 @@ $("#addRemoveScreenBtn").onclick = () => screenActive ? stopVideo() : exclusive(
     if (e.name != "NotAllowedError") alert("Could not get your Screen!"); // NotAllowedError = picker cancelled
     return;
   }
-  if (camActive) stopVideo(); // only now: a cancelled picker keeps the camera
+  if (!$("#cancelCallBtn").onclick) return stream.getTracks().forEach(t => t.stop()); // hung up while the picker was open
+  if (camActive) stopVideo(true); // only now: a cancelled picker keeps the camera
   screenActive = true;
   startVideo(stream, $("#addRemoveScreenBtn"));
   applyScreenMode();
@@ -343,7 +344,7 @@ $("#cameraSelect").onchange = async function () {
   oldTrack.stop(); //Stop first, many phones can't open two cameras at once
   try {
     var newTrack = (await navigator.mediaDevices.getUserMedia({ video: { deviceId: { exact: selectedCameraId } } })).getVideoTracks()[0];
-    if (allUserStreams[MY_UUID].videostream !== stream) return newTrack.stop(); //camera turned off (and on again) or replaced by a screen share meanwhile
+    if (allUserStreams[MY_UUID].videostream !== stream || !$("#cancelCallBtn").onclick) return newTrack.stop(); //camera turned off (and on again) or replaced by a screen share meanwhile, or hung up
     newTrack.onended = oldTrack.onended;
     store("camera", selectedCameraId);
     for (var i in pcs) pcs[i].setVideo(newTrack);
@@ -357,7 +358,7 @@ $("#cameraSelect").onchange = async function () {
     if (!camActive) selectedCameraId = null; //A camera turned on again meanwhile keeps its pick
     updateDeviceLists();
   } finally {
-    this.disabled = false;
+    if (allUserStreams[MY_UUID].videostream === stream) this.disabled = false; // a switch left behind (camera off meanwhile: stopVideo gave the picker back) must not end a newer one
   }
 }
 
@@ -373,7 +374,8 @@ function toggleCamera() {
       console.log('getUserMedia error! Got this error: ', error);
       return;
     }
-    if (screenActive) stopVideo(); // only now: a refused camera keeps the share
+    if (!$("#cancelCallBtn").onclick) return stream.getTracks().forEach(t => t.stop()); // hung up while the prompt was open
+    if (screenActive) stopVideo(true); // only now: a refused camera keeps the share
     selectedCameraId = stream.getVideoTracks()[0].getSettings().deviceId || selectedCameraId;
     store("camera", selectedCameraId);
     store("camOn", "1");
@@ -393,15 +395,16 @@ function startVideo(stream, btn) {
   updateUserLayout();
 }
 
-function stopVideo() { // camera and screen share use the same slot
+function stopVideo(switching) { // camera and screen share use the same slot
   const stream = allUserStreams[MY_UUID]["videostream"];
   for (var i in pcs) pcs[i].setVideo(null), pcs[i].setDegradation(null); // the slot outlives the share: the camera gets the default again
-  sendToPeers({ video: false });
+  if (!switching) sendToPeers({ video: false }); // the other source follows at once: the peers keep their video element and its last picture until the new one comes, no grey box
   stream.getTracks().forEach(track => track.stop());
   delete allUserStreams[MY_UUID]["videostream"];
   for (const b of [$("#addRemoveCameraBtn"), $("#addRemoveScreenBtn")]) b.setAttribute("aria-pressed", false);
   camActive = screenActive = false;
   $("#selectScreenModeBtn").style.display = "none";
+  $("#cameraSelect").disabled = false; // a switch whose prompt was never answered
   store("camOn", ""); // also when unplugged or replaced by a screen share
   showPreview();
   updateDeviceLists(); // lobby camera: "Off"
