@@ -866,17 +866,6 @@ test('mute button toggles the mic track', async t => {
   assert.strictEqual(await micEnabled(), true);
 });
 
-test('mute clicked before the mic is ready still mutes it', async t => {
-  const a = await open(t, 'alice', () => { // mic permission prompt open until __go()
-    const gum = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices), go = new Promise(r => window.__go = r);
-    navigator.mediaDevices.getUserMedia = c => go.then(() => gum(c));
-  });
-  await a.click('#muteUnmuteMicBtn');
-  await a.evaluate(() => __go());
-  await waitFor(() => a.evaluate(() => !!allUserStreams[MY_UUID].audiostream), 'mic ready');
-  assert.strictEqual(await a.evaluate(() => allUserStreams[MY_UUID].audiostream.getAudioTracks()[0].enabled), false);
-});
-
 test('a socketdomain in the link cannot move signaling to another server', async t => {
   const a = await open(t, 'alice', null, '?socketdomain=evil.example');
   assert.strictEqual(await a.evaluate(() => socket.io.engine.hostname), '127.0.0.1', 'own server');
@@ -935,8 +924,8 @@ test('end screen: how long, with whom, the chat, stats for nerds and a new call'
   await waitFor(async () => (await a.locator('#copyChatBtn').innerText()) == 'Copied!', 'copied');
   assert.strictEqual(await a.evaluate(() => window.__copied), 'bob: notes: https://example.com/doc\nalice: thanks', 'the whole chat, one line per message');
   await a.click('#newCallBtn');
-  await waitFor(() => a.locator('#lobby').isVisible(), 'lobby of a new call');
-  assert.ok(/#roomname=r\d+$/.test(a.url()) && !a.url().includes(room(t)), `a new room: ${a.url()}`);
+  await waitFor(() => a.locator('#landing').isVisible(), 'start page, for a new call');
+  assert.ok(!a.url().includes(room(t)), `not the old room: ${a.url()}`);
 });
 
 test('browsers without WebRTC get an upgrade notice', async t => {
@@ -1070,25 +1059,87 @@ test('share link is just the room, whatever else the URL holds', async t => {
 test('old link params are ignored: username, camon', async t => {
   const a = await (await context(t)).newPage();
   await a.goto(`${BASE}#roomname=${room(t)}&username=bob&camon=true`);
-  await waitFor(() => a.locator('#lobby').isVisible(), 'lobby shown');
+  await waitFor(() => a.locator('#joinBtn').isEnabled(), 'lobby shown');
   assert.deepStrictEqual(await a.evaluate(() => [username, $('#nameInput').value, $('#lobbyCamera').value]), ['NA', '', 'off']);
 });
 
-test('URL params: missing room gets a fresh one; "+", "=" and a stray % stay as typed', async t => {
+test('URL params: missing room shows the start page; "+", "=" and a stray % stay as typed', async t => {
   const a = await (await context(t)).newPage();
-  await a.goto(`${BASE}#username=bob`); // no roomname: a fresh room, old params dropped
-  assert.match(await a.evaluate(() => location.hash), /^#roomname=r\d+$/);
-  await waitFor(() => a.locator('#lobby').isVisible(), 'lobby shown'); // it opens once the mic is ready
+  await a.goto(`${BASE}#username=bob`); // no roomname: old params are not a room
+  await waitFor(() => a.locator('#landing').isVisible(), 'start page');
   assert.strictEqual(await a.locator('#intro').isVisible(), true, 'a fresh visit says what this is');
   await a.goto(`${BASE}#roomname=a+b=100%`); // hash-only: the page reloads itself
   await waitFor(() => a.evaluate(() => roomname == 'a+b=100%').catch(() => false), 'room a+b=100%');
+  await waitFor(() => a.locator('#joinBtn').isEnabled(), 'lobby shown');
+  assert.strictEqual(await a.locator('#landing').isVisible(), false, 'invited: straight to the join form');
+});
+
+const countMic = () => { const gum = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices); window.__gum = 0; navigator.mediaDevices.getUserMedia = c => (__gum++, gum(c)); };
+
+test('start page: no mic asked and no call shown until "New call"; Back returns to it', async t => {
+  const a = await (await context(t)).newPage();
+  await a.addInitScript(countMic);
+  await a.goto(BASE);
+  await waitFor(() => a.locator('#landing').isVisible(), 'start page');
+  await serverSync(a); // time for a mic prompt, had there been one
+  assert.strictEqual(await a.evaluate(() => __gum), 0, 'mic not asked for');
+  assert.strictEqual(a.url(), BASE, 'no room yet');
+  for (const s of ['#mediaControllContainer', '#mediaDiv', '#lobby']) assert.strictEqual(await a.locator(s).isVisible(), false, `${s} hidden on the start page`);
+  await a.click('#newCallBtn');
+  await waitFor(() => a.locator('#joinBtn').isEnabled(), 'lobby, mic ready');
+  assert.strictEqual(await a.locator('#landing').isVisible(), false, 'start page gone');
+  assert.match(a.url(), /#roomname=r\d+$/, 'a fresh room');
+  await a.goBack();
+  await waitFor(() => a.locator('#landing').isVisible().catch(() => false), 'start page again');
+  assert.strictEqual(await a.evaluate(() => window.__gum), 0, 'and the mic let go: a fresh page');
+});
+
+test('invited: while the mic prompt is open, the join form shows, not the call', async t => {
+  const a = await open(t, 'alice', () => {
+    const gum = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getUserMedia = c => new Promise(r => window.__allow = r).then(() => gum(c));
+  });
   await waitFor(() => a.locator('#lobby').isVisible(), 'lobby shown');
-  assert.strictEqual(await a.locator('#intro').isVisible(), false, 'invited: straight to the join form');
+  for (const s of ['#mediaControllContainer', '#mediaDiv']) assert.strictEqual(await a.locator(s).isVisible(), false, `${s} hidden`);
+  assert.strictEqual(await a.locator('#joinBtn').isEnabled(), false, 'no join without a mic');
+  assert.match(await a.locator('#lobbyMsg').innerText(), /allow.*microphone/i);
+  await a.evaluate(() => __allow());
+  await waitFor(() => a.locator('#joinBtn').isEnabled(), 'join once allowed');
+  assert.match(await a.locator('#lobbyMsg').innerText(), /bar moves/);
+});
+
+test('schedule a call: topic and time give an invite text to copy and a calendar file, both with the link of a fresh room', async t => {
+  const a = await (await context(t, { timezoneId: 'Europe/Berlin', locale: 'en-US' })).newPage();
+  await a.addInitScript(countMic);
+  await a.addInitScript(() => { navigator.clipboard.writeText = t => { window.__copied = t; return Promise.resolve(); }; });
+  await a.goto(BASE);
+  await a.click('#schedule summary');
+  const ics = async () => decodeURIComponent((await a.getAttribute('#icsLink', 'href')).replace('data:text/calendar;charset=utf-8,', '')).split('\r\n');
+  assert.ok((await ics()).includes('SUMMARY:Call'), 'no topic: still an event');
+  assert.match((await ics()).find(l => l.startsWith('DTSTART:')), /^DTSTART:\d{8}T\d\d0000Z$/, 'starts at the next full hour until a time is picked');
+  await a.fill('#topicInput', 'Plans; Q1, "now"');
+  await a.fill('#whenInput', '2030-01-15T14:30');
+  const text = await a.inputValue('#inviteText');
+  const link = text.match(/http\S+#roomname=r\d+$/m)?.[0];
+  assert.ok(link?.startsWith(BASE), `a link to a room on this server: ${text}`);
+  assert.ok(text.startsWith('Plans; Q1, "now"\n'), 'topic first');
+  assert.match(text, /Tuesday, January 15, 2030.*2:30 PM.*(CET|GMT\+1)/, 'when, with the time zone');
+  const lines = await ics();
+  for (const l of ['BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', 'DTSTART:20300115T133000Z', 'DTEND:20300115T140000Z', 'SUMMARY:Plans\\; Q1\\, "now"', `URL:${link}`, `LOCATION:${link}`, 'END:VEVENT', 'END:VCALENDAR'])
+    assert.ok(lines.includes(l), `${l} in ${lines.join('|')}`);
+  assert.ok(lines.some(l => l.startsWith('UID:')) && lines.some(l => /^DTSTAMP:\d{8}T\d{6}Z$/.test(l)), 'UID and DTSTAMP: required');
+  assert.strictEqual(await a.getAttribute('#icsLink', 'download'), 'call.ics');
+  await a.click('#copyInviteBtn');
+  assert.strictEqual(await a.evaluate(() => window.__copied), text);
+  assert.strictEqual(await a.evaluate(() => __gum), 0, 'scheduling needs no mic');
+  await a.goto(link);
+  await waitFor(() => a.evaluate(l => l.endsWith('#roomname=' + roomname), link).catch(() => false), 'the link opens that room');
+  await waitFor(() => a.locator('#joinBtn').isEnabled(), 'in its lobby');
 });
 
 test('a room link pasted into an open tab goes to that room', async t => {
   const a = await open(t, 'alice');
-  await waitFor(() => a.locator('#lobby').isVisible(), 'lobby shown');
+  await waitFor(() => a.locator('#joinBtn').isEnabled(), 'lobby shown');
   const other = room(t) + 'b';
   await a.evaluate(r => location.hash = 'roomname=' + r, other); // hash-only change: no reload by itself
   await waitFor(() => a.evaluate(r => roomname == r, other).catch(() => false), 'page on the new room');
@@ -1349,13 +1400,13 @@ test('person colours: the end page keeps the colours of the call', async t => {
 
 test('lobby mic check: a bar you can see that moves with your voice', async t => {
   const a = await open(t, 'alice');
-  await waitFor(() => a.locator('#lobby').isVisible(), 'lobby shown');
+  await waitFor(() => a.locator('#joinBtn').isEnabled(), 'lobby shown');
   assert.ok((await a.locator('#micMeter').boundingBox()).height >= 8, 'tall enough to see while silent');
   // the beep is short and the meter drops back to 0 after it: watch in the page, not by polling from here
   const moves = () => a.evaluate(() => new Promise(r => { const end = Date.now() + 1000; (function f() { $('#micMeter').value > 0 ? r(true) : Date.now() > end ? r(false) : setTimeout(f, 5); })(); }));
   await waitFor(moves, 'the fake mic\'s beep moves it');
   const land = await open(t, 'bob', null, '', { viewport: { width: 844, height: 390 }, isMobile: true, hasTouch: true }); // short: the card scrolls, nothing is squashed
-  await waitFor(() => land.locator('#lobby').isVisible(), 'lobby shown, landscape phone');
+  await waitFor(() => land.locator('#joinBtn').isEnabled(), 'lobby shown, landscape phone');
   const [meter, preview] = await Promise.all(['#micMeter', '#lobbyPreview'].map(s => land.locator(s).boundingBox()));
   assert.ok(meter.height >= 8 && preview.height >= 100, `landscape: meter ${meter.height}px, preview ${preview.height}px`);
 });
@@ -1566,7 +1617,7 @@ test('camera on from last time, but no working camera: still joins with audio', 
 
 test('camera on from last time: the mic is opened once and kept, not stopped and opened again (#118)', async t => {
   const a = await open(t, null, `(${slowMedia})(); sessionStorage.camOn ||= '1';`);
-  await waitFor(() => a.locator('#lobby').isVisible(), 'lobby');
+  await waitFor(() => a.locator('#joinBtn').isEnabled(), 'lobby');
   assert.strictEqual(await a.evaluate(() => __streams.filter(s => s.getAudioTracks().length).length), 1, 'streams with a mic track');
   assert.strictEqual(await a.evaluate(() => webRTCConfig.stream.getTracks().map(t => t.kind + ' ' + t.readyState).join()), 'audio live');
 });
@@ -1795,7 +1846,7 @@ test('tiles and audio elements are made in the page\'s own document: Safari neve
 test('lobby: nobody joins until Join, then with the name typed there', async t => {
   const a = await join(t, 'alice');
   const b = await open(t, null);
-  await waitFor(() => b.locator('#lobby').isVisible(), 'lobby shown');
+  await waitFor(() => b.locator('#joinBtn').isEnabled(), 'lobby shown');
   for (const s of ['#mediaControllContainer', '#mediaDiv']) assert.strictEqual(await b.locator(s).isVisible(), false, `${s} hidden in the lobby`);
   assert.strictEqual(await b.inputValue('#lobbyCamera'), 'off', 'camera off');
   assert.strictEqual(await b.locator('#lobbyVideo').isVisible(), false);
@@ -1878,7 +1929,7 @@ test('name, mic and camera choice survive a reload of the tab, not a new tab', a
   await waitFor(() => a.evaluate(c => allUserStreams[MY_UUID].videostream?.getVideoTracks()[0].getSettings().deviceId == c, cam), 'camera switched');
   await a.goto(`${BASE}#roomname=${room(t)}x`); // other room, same tab: the page reloads itself
   await waitFor(() => a.evaluate(() => roomname.endsWith('x')).catch(() => false), 'reloaded into the other room');
-  await waitFor(() => a.locator('#lobby').isVisible(), 'lobby shown');
+  await waitFor(() => a.locator('#joinBtn').isEnabled(), 'lobby shown');
   assert.strictEqual(await a.inputValue('#nameInput'), 'dora');
   assert.strictEqual(await a.evaluate(() => webRTCConfig.stream.getAudioTracks()[0].getSettings().deviceId), mic, 'mic kept');
   await waitFor(async () => (await a.inputValue('#lobbyMic')) === mic, 'lobby shows the mic');
@@ -1886,7 +1937,7 @@ test('name, mic and camera choice survive a reload of the tab, not a new tab', a
   await waitFor(async () => (await a.inputValue('#lobbyCamera')) === cam, 'lobby shows the camera');
   const fresh = await a.context().newPage();
   await fresh.goto(`${BASE}#roomname=${room(t)}`);
-  await waitFor(() => fresh.locator('#lobby').isVisible(), 'lobby shown');
+  await waitFor(() => fresh.locator('#joinBtn').isEnabled(), 'lobby shown');
   assert.strictEqual(await fresh.inputValue('#nameInput'), '', 'new tab starts empty');
 });
 
@@ -1942,7 +1993,7 @@ const pastCamOnAtStart = async page => {
 
 test('lobby: a camera picked right away is not switched off by the saved camera state', async t => {
   const a = await open(t, null, () => sessionStorage.camOn ||= '1'); // camera was on last time in this tab
-  await waitFor(() => a.locator('#lobby').isVisible(), 'lobby');
+  await waitFor(() => a.locator('#joinBtn').isEnabled(), 'lobby');
   await a.selectOption('#lobbyCamera', await a.evaluate(() => [...$('#lobbyCamera').options].at(-1).value)); // within camOnAtStart's first second
   await pastCamOnAtStart(a);
   assert.ok(await a.evaluate(() => camActive), 'camera still on');
@@ -1950,13 +2001,13 @@ test('lobby: a camera picked right away is not switched off by the saved camera 
 
 test('a camera that ended is not turned on again after a reload', async t => {
   const a = await open(t, null);
-  await waitFor(() => a.locator('#lobby').isVisible(), 'lobby');
+  await waitFor(() => a.locator('#joinBtn').isEnabled(), 'lobby');
   await a.selectOption('#lobbyCamera', await a.evaluate(() => [...$('#lobbyCamera').options].at(-1).value));
   await waitFor(() => a.evaluate(() => camActive), 'camera on');
   await a.evaluate(() => allUserStreams[MY_UUID].videostream.getVideoTracks()[0].dispatchEvent(new Event('ended'))); // unplugged
   await waitFor(() => a.evaluate(() => !camActive), 'camera off');
   await a.reload();
-  await waitFor(() => a.locator('#lobby').isVisible(), 'lobby');
+  await waitFor(() => a.locator('#joinBtn').isEnabled(), 'lobby');
   await pastCamOnAtStart(a);
   assert.strictEqual(await a.evaluate(() => camActive), false);
 });

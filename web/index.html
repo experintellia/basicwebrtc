@@ -14,7 +14,7 @@
 
 </head>
 
-<body>
+<body class="inLobby">
   <svg style="display: none"><!-- an <svg> ignores the hidden attribute -->
     <!-- Font Awesome Free 5.13.1 by @fontawesome - https://fontawesome.com, unmodified.
          License: CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/), see icons-LICENSE.txt. "pip", "volume-up" and "volume-down" below are not from Font Awesome. -->
@@ -41,8 +41,8 @@
   <div id="micError" hidden>Could not get your microphone. Allow access to it, then <button onclick="location.reload()">Try again</button></div>
   <div id="mediaDiv"></div>
   <div id="knocks"></div>
-  <form id="lobby" hidden>
-    <section id="intro" hidden>
+  <div id="landing" hidden>
+    <section id="intro">
       <h2>Private calls, browser to browser</h2>
       <ul role="list">
         <li><svg class="icon" aria-hidden="true"><use href="#lock"/></svg> End-to-end encrypted</li>
@@ -51,6 +51,20 @@
       </ul>
       <p>Open source: <a href="https://github.com/experintellia/basicwebrtc">host your own from GitHub</a></p>
     </section>
+    <button id="newCallBtn">New call</button>
+    <details id="schedule">
+      <summary>Schedule a call</summary>
+      <input id="topicInput" placeholder="Topic" maxlength="100" aria-label="topic">
+      <input id="whenInput" type="datetime-local" aria-label="date and time">
+      <p>Send this to the people you want to talk to. The call lasts as long as you like: the calendar entry says 30 minutes.</p>
+      <textarea id="inviteText" readonly rows="4" aria-label="invitation"></textarea>
+      <div>
+        <button id="copyInviteBtn"></button>
+        <a id="icsLink" download="call.ics">Add to calendar</a>
+      </div>
+    </details>
+  </div>
+  <form id="lobby" class="noMic" hidden>
     <h2>Ready to join?</h2>
     <div id="lobbyPreview"><video id="lobbyVideo" autoplay muted playsinline hidden></video></div>
     <input id="nameInput" placeholder="Your name" maxlength="64" aria-label="your name" autocomplete="nickname" data-1p-ignore data-lpignore="true" data-bwignore data-form-type="other">
@@ -58,8 +72,8 @@
     <meter id="micMeter" min="0" max="2" value="0" aria-label="microphone level"></meter>
     <label><svg class="icon" aria-hidden="true"><use href="#video"/></svg><select id="lobbyCamera" aria-label="camera"></select></label>
     <label id="closedLabel" hidden><input type="checkbox" id="closedInput"> Closed room: newcomers have to be let in</label>
-    <p id="lobbyMsg">Speak to check your mic: the bar moves.</p>
-    <button id="joinBtn">Join</button>
+    <p id="lobbyMsg">Allow your microphone to join.</p>
+    <button id="joinBtn" disabled>Join</button>
   </form>
   <div id="chatDiv" hidden>
     <div id="chatHeader">Chat<button id="chatCloseBtn" title="close chat" aria-label="close chat">&times;</button></div>

@@ -110,9 +110,9 @@ async function call(other, otherFirst) {
   page.on('console', m => log.push('[chromium] ' + m.text()));
   await page.addInitScript(trackPcs);
   const joinChromium = () => page.goto(`${BASE}#roomname=${room}`).then(() => page.click('#joinBtn'));
-  const joinOther = async () => { // through the lobby: it shows once the mic is there
+  const joinOther = async () => { // through the lobby: Join is enabled once the mic is there
     await other.go(`${BASE}#roomname=${room}`);
-    await waitFor(() => other.evaluate("!document.getElementById('lobby').hidden"), 'other browser in the lobby');
+    await waitFor(() => other.evaluate("!document.getElementById('joinBtn').disabled"), 'other browser in the lobby');
     if (other == safari) await other.evaluate(`(${trackPcs})()`); // no init scripts over WebDriver: before the join is soon enough
     await other.evaluate("document.getElementById('joinBtn').click()");
   };
@@ -193,7 +193,7 @@ async function safariCall(camAtStart) {
     await safari.go(BASE + 'endcall.html'); // same origin, no call: set what the tab remembers
     await safari.evaluate(`(sessionStorage.clear(), sessionStorage.camOn = '${camAtStart ? 1 : ''}')`);
     await safari.go(`${BASE}#roomname=${room}`);
-    await waitFor(() => safari.evaluate("!document.getElementById('lobby').hidden"), 'safari in the lobby');
+    await waitFor(() => safari.evaluate("!document.getElementById('joinBtn').disabled"), 'safari in the lobby');
     await safari.evaluate(`(${trackPcs})()`);
     if (!camAtStart) await safari.evaluate("pick('#lobbyCamera', document.getElementById('lobbyCamera').options[1].value)");
     await check('own camera in the lobby', () => plays(safari, '#lobbyVideo'));
